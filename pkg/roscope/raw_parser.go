@@ -57,15 +57,11 @@ func (c *Config) ParseInputLine(raw string, loc SourceLocation, input InputSpec,
 	case FormatAuto:
 		trimmedRight := strings.TrimRight(raw, "\r\n")
 		if c.header != nil && c.header.MatchString(trimmedRight) {
-			e := c.ParseLine(raw, loc)
-			applyInputMetadata(&e, input)
-			return e
+			return c.parseLine(raw, loc, &input)
 		}
 		return c.ParseRawLine(raw, loc, input, now)
 	default:
-		e := c.ParseLine(raw, loc)
-		applyInputMetadata(&e, input)
-		return e
+		return c.parseLine(raw, loc, &input)
 	}
 }
 
@@ -250,7 +246,7 @@ func (c *Config) resolveInputRouter(input InputSpec) (routerName string, site Si
 	if site == "" {
 		site = SiteUnknown
 	}
-	return routerName, site, "", input.Address
+	return routerName, site, "", extractEndpointHost(input.Address)
 }
 
 // ParseRouterOSTime parses RouterOS timestamp formats using loc for zoneless/partial times

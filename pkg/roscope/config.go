@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -30,6 +32,7 @@ type Config struct {
 	inputs               []InputSpec
 	inputByName          map[string]InputSpec
 	byIP, byHost, byName map[string]RouterSpec
+	strictRouters        bool
 	severity             map[string][]Level
 	toggles              map[string]bool
 	fields               map[string]bool
@@ -292,6 +295,7 @@ func (c *Config) compile() error {
 	c.byIP = map[string]RouterSpec{}
 	c.byHost = map[string]RouterSpec{}
 	c.byName = map[string]RouterSpec{}
+	c.strictRouters = len(p.Routers) > 0
 	for _, r := range p.Routers {
 		host := norm(r.Hostname)
 		if r.Site != "" && len(p.Files) == 0 && !slices.Contains(c.sites, string(r.Site)) && validName(string(r.Site)) {
@@ -354,7 +358,9 @@ func (c *Config) compile() error {
 					if site == "" {
 						site = SiteUnknown
 					}
-					c.byName[in.Router] = RouterSpec{Name: in.Router, Site: site}
+					spec := RouterSpec{Name: in.Router, Site: site}
+					c.byName[in.Router] = spec
+					c.registerInputHostAlias(norm(in.Router), spec)
 				}
 			}
 		case InputRouterOSAPI, InputRouterOSREST:
@@ -381,7 +387,11 @@ func (c *Config) compile() error {
 			if !validName(in.Router) {
 				return fmt.Errorf("input %q: invalid router %q", in.Name, in.Router)
 			}
+			addrHost := extractEndpointHost(in.Address)
+			sniHost := norm(strings.TrimSuffix(strings.TrimSpace(in.ServerName), "."))
+			var spec RouterSpec
 			if r, ok := c.byName[in.Router]; ok {
+				spec = r
 				if in.Site == "" {
 					in.Site = r.Site
 				}
@@ -390,8 +400,20 @@ func (c *Config) compile() error {
 				if site == "" {
 					site = SiteUnknown
 				}
-				c.byName[in.Router] = RouterSpec{Name: in.Router, Hostname: in.Address, Site: site}
+				spec = RouterSpec{Name: in.Router, Site: site}
+				if ip, err := netip.ParseAddr(addrHost); err == nil {
+					spec.SourceIP = ip.String()
+					if sniHost != "" {
+						spec.Hostname = sniHost
+					}
+				} else if sniHost != "" {
+					spec.Hostname = sniHost
+				} else if addrHost != "" {
+					spec.Hostname = addrHost
+				}
+				c.byName[in.Router] = spec
 			}
+			c.registerInputIdentityAliases(spec, addrHost, sniHost, spec.SourceIP == "" || spec.Hostname == "")
 		default:
 			return fmt.Errorf("input %q: invalid type %q (expected file, routeros-api, or routeros-rest)", in.Name, in.Type)
 		}
@@ -615,11 +637,75 @@ func (c *Config) checkCondition(m *condition, allowToggle bool) error {
 }
 
 func (c *Config) NormalizeRouter(name string) string {
-	name = norm(name)
+	name = norm(strings.TrimSuffix(strings.TrimSpace(name), "."))
 	if r, ok := c.byHost[name]; ok {
 		return r.Name
 	}
+	if r, ok := c.byIP[name]; ok {
+		return r.Name
+	}
 	return name
+}
+
+// extractEndpointHost strips scheme (http/https), port, brackets, and trailing
+// DNS dot from a RouterOS endpoint address, returning a lowercased host or IP.
+func extractEndpointHost(address string) string {
+	s := strings.TrimSpace(address)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+			s = u.Hostname()
+		}
+	} else if host, _, err := net.SplitHostPort(s); err == nil {
+		s = host
+	}
+	s = strings.TrimPrefix(s, "[")
+	s = strings.TrimSuffix(s, "]")
+	s = strings.TrimSuffix(s, ".")
+	return norm(s)
+}
+
+func (c *Config) registerInputHostAlias(host string, spec RouterSpec) {
+	host = norm(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if host == "" || host == "all" {
+		return
+	}
+	if existing, ok := c.byHost[host]; !ok || existing.Name == spec.Name {
+		c.byHost[host] = spec
+	}
+}
+
+func (c *Config) registerInputIdentityAliases(spec RouterSpec, addrHost, sniHost string, includeShortName bool) {
+	for _, cand := range []string{addrHost, sniHost} {
+		cand = norm(strings.TrimSuffix(strings.TrimSpace(cand), "."))
+		if cand == "" || cand == "all" {
+			continue
+		}
+		if ip, err := netip.ParseAddr(cand); err == nil {
+			ipStr := ip.String()
+			if existing, ok := c.byIP[ipStr]; !ok || existing.Name == spec.Name {
+				c.byIP[ipStr] = spec
+			}
+			continue
+		}
+		c.registerInputHostAlias(cand, spec)
+	}
+	if includeShortName {
+		c.registerInputHostAlias(norm(spec.Name), spec)
+	}
+}
+
+func (c *Config) lookupHost(reportedHost string) (RouterSpec, bool) {
+	h := norm(strings.TrimSuffix(strings.TrimSpace(reportedHost), "."))
+	if h == "" {
+		return RouterSpec{}, false
+	}
+	if r, ok := c.byHost[h]; ok {
+		return r, true
+	}
+	return RouterSpec{}, false
 }
 
 func (c *Config) Validate(f Filter) error {

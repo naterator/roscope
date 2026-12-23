@@ -12,12 +12,24 @@ import (
 // ParseLine parses one rsyslog line from a RouterOS log file, preserving the original line
 // and flagging sender/host/file mismatches, clock skew, or malformed structure.
 func (c *Config) ParseLine(raw string, loc SourceLocation) Entry {
+	return c.parseLine(raw, loc, nil)
+}
+
+func (c *Config) parseLine(raw string, loc SourceLocation, input *InputSpec) Entry {
 	skewThreshold := c.spec.ClockSkew
 	trimmedRight := strings.TrimRight(raw, "\r\n")
 	file := c.files[rotation.ReplaceAllString(filepath.Base(loc.File), "")]
 	stream, fileSite := file.Stream, file.Site
 	if file.Name == "" {
 		stream, fileSite = c.spec.DefaultStream, SiteUnknown
+	}
+	if input != nil {
+		if input.Stream != "" {
+			stream = input.Stream
+		}
+		if input.Site != "" {
+			fileSite = input.Site
+		}
 	}
 	entry := Entry{
 		config:   c,
@@ -26,6 +38,9 @@ func (c *Config) ParseLine(raw string, loc SourceLocation) Entry {
 		Router:   "unknown",
 		RawLine:  trimmedRight,
 		Location: loc,
+	}
+	if input != nil {
+		applyInputMetadata(&entry, *input)
 	}
 
 	m := c.header.FindStringSubmatch(trimmedRight)
@@ -97,34 +112,55 @@ func (c *Config) ParseLine(raw string, loc SourceLocation) Entry {
 
 	// Map sender IP and reported host to expected router and verify file alignment.
 	ipSpec, ipOK := c.byIP[entry.SourceIP]
-	hostSpec, hostOK := c.byHost[strings.ToLower(entry.ReportedHost)]
+	hostSpec, hostOK := c.lookupHost(entry.ReportedHost)
 
 	switch {
 	case ipOK && hostOK && ipSpec.Name == hostSpec.Name:
 		entry.Router = ipSpec.Name
-		entry.Site = ipSpec.Site
+		if ipSpec.Site != "" && ipSpec.Site != SiteUnknown {
+			entry.Site = ipSpec.Site
+		}
 	case ipOK && hostOK && ipSpec.Name != hostSpec.Name:
 		entry.Router = ipSpec.Name
-		entry.Site = ipSpec.Site
+		if ipSpec.Site != "" && ipSpec.Site != SiteUnknown {
+			entry.Site = ipSpec.Site
+		}
 		entry.HasMismatch = true
 		entry.IdentityFlags = append(entry.IdentityFlags, fmt.Sprintf("host-ip-mismatch:%s!=%s", entry.SourceIP, entry.ReportedHost))
 	case ipOK && !hostOK:
 		entry.Router = ipSpec.Name
-		entry.Site = ipSpec.Site
-		entry.HasMismatch = true
-		entry.IdentityFlags = append(entry.IdentityFlags, fmt.Sprintf("unexpected-host:%s", entry.ReportedHost))
+		if ipSpec.Site != "" && ipSpec.Site != SiteUnknown {
+			entry.Site = ipSpec.Site
+		}
+		if ipSpec.Hostname != "" {
+			entry.HasMismatch = true
+			entry.IdentityFlags = append(entry.IdentityFlags, fmt.Sprintf("unexpected-host:%s", entry.ReportedHost))
+		}
 	case !ipOK && hostOK:
 		entry.Router = hostSpec.Name
-		entry.Site = hostSpec.Site
-		entry.HasMismatch = true
-		entry.IdentityFlags = append(entry.IdentityFlags, fmt.Sprintf("unexpected-source-ip:%s", entry.SourceIP))
-	default:
-		entry.Router = entry.ReportedHost
-		if entry.Router == "" {
-			entry.Router = "unknown"
+		if hostSpec.Site != "" && hostSpec.Site != SiteUnknown {
+			entry.Site = hostSpec.Site
 		}
-		entry.HasMismatch = true
-		entry.IdentityFlags = append(entry.IdentityFlags, fmt.Sprintf("unknown-sender:%s/%s", entry.SourceIP, entry.ReportedHost))
+		if hostSpec.SourceIP != "" {
+			entry.HasMismatch = true
+			entry.IdentityFlags = append(entry.IdentityFlags, fmt.Sprintf("unexpected-source-ip:%s", entry.SourceIP))
+		}
+	default:
+		if input != nil && input.Router != "" {
+			entry.Router = input.Router
+			if r, ok := c.byName[input.Router]; ok && r.Site != "" && r.Site != SiteUnknown {
+				entry.Site = r.Site
+			}
+		} else {
+			entry.Router = entry.ReportedHost
+			if entry.Router == "" {
+				entry.Router = "unknown"
+			}
+			if c.strictRouters {
+				entry.HasMismatch = true
+				entry.IdentityFlags = append(entry.IdentityFlags, fmt.Sprintf("unknown-sender:%s/%s", entry.SourceIP, entry.ReportedHost))
+			}
+		}
 	}
 
 	if fileSite != SiteUnknown && entry.Site != SiteUnknown && fileSite != entry.Site {
