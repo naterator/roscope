@@ -1,0 +1,7 @@
+2026-12-20T00:00:05.000+00:00 source=198.51.100.1 host=gw0.bravo.example.net tag=wireless,info  02:00:5E:10:00:55@wifi6(iot-wifi) disconnected, connection lost, signal strength -63, channel 2447/ax/eC
+2026-12-20T00:00:11.000+00:00 source=198.51.100.1 host=gw0.bravo.example.net tag=wireless,info  02:00:5E:10:00:55@wifi6(iot-wifi) connected, signal strength -62, channel 2447/ax/eC
+2026-12-20T00:00:12.000+00:00 source=198.51.100.1 host=gw0.bravo.example.net tag=wireless,info  02:00:5E:10:00:55@wifi6(iot-wifi) disconnected, 4-way handshake timeout, signal strength -64
+2026-12-20T00:00:13.000+00:00 source=198.51.100.1 host=gw0.bravo.example.net tag=wireless,info  02:11:22:33:44:55@wifi2(corp-wifi) disconnected, connection lost, signal strength -71
+2026-12-20T00:00:43.000+00:00 source=198.51.100.1 host=gw0.bravo.example.net tag=system,error,critical  login failure for user vt100 from 203.0.113.55 via ssh
+2026-12-20T00:00:44.000+00:00 source=198.51.100.1 host=gw0.bravo.example.net tag=system,error,critical  login failure for user superadmin from 203.0.113.55 via ssh
+2026-12-20T00:00:47.000+00:00 source=198.51.100.1 host=gw0.bravo.example.net tag=system,info,account  user monitoring logged in from 192.0.2.9 via api

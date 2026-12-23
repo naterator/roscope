@@ -1,0 +1,59 @@
+name: Set up Go with a per-job cache
+description: >
+  Install the Go version from go.mod and restore a cache scoped to one job.
+  The calling workflow saves the paths after a successful main-branch run.
+
+inputs:
+  cache-name:
+    description: Unique cache name for the calling job and matrix leg
+    required: true
+
+outputs:
+  cache-hit:
+    description: Whether the exact cache key was restored
+    value: ${{ steps.restore.outputs.cache-hit }}
+  cache-key:
+    description: Exact cache key to save at the end of the job
+    value: ${{ steps.key.outputs.key }}
+  cache-paths:
+    description: GOCACHE and GOMODCACHE paths, one per line
+    value: ${{ steps.paths.outputs.paths }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Go from go.mod
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+        cache: false
+    - name: Find Go cache paths
+      id: paths
+      shell: bash
+      run: |
+        {
+          echo 'paths<<GO_CACHE_PATHS'
+          go env GOCACHE
+          go env GOMODCACHE
+          echo 'GO_CACHE_PATHS'
+        } >> "$GITHUB_OUTPUT"
+    - name: Compute and validate Go cache key
+      id: key
+      shell: bash
+      run: |
+        prefix="go-${{ inputs.cache-name }}-${{ runner.os }}-${{ runner.arch }}-"
+        key="${prefix}${{ hashFiles('go.mod', 'go.sum') }}"
+        if [[ ! "$key" =~ ^go-[a-z0-9-]+-(Linux|macOS|Windows)-(X64|ARM64)-[0-9a-f]{64}$ ]]; then
+          echo "::error::Malformed Go cache key: $key"
+          exit 1
+        fi
+        echo "prefix=${prefix}" >> "$GITHUB_OUTPUT"
+        echo "key=${key}" >> "$GITHUB_OUTPUT"
+    - name: Restore Go cache
+      id: restore
+      continue-on-error: true
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.paths.outputs.paths }}
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: ${{ steps.key.outputs.prefix }}

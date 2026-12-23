@@ -1,0 +1,218 @@
+# Example multi-site RouterOS logging policy using RFC 5737 documentation
+# addresses and example.net hostnames. Never loaded implicitly.
+version: 1
+log_dir: /var/log/router
+header: '^(?P<timestamp>\S+)(?:\s+received=(?P<received>\S+))?\s+source=(?P<source_ip>\S+)\s+host=(?P<reported_host>\S+)\s+tag=(?P<topics>\S+)(?:\s+(?P<message>.*))?$'
+redact:
+  - pattern: '(?i)(freedns\.afraid\.org/dynamic/update\.php\?|v6\.sync\.afraid\.org/u/)([^\s"'']+)'
+    replacement: '${1}[redacted]'
+clock_skew: 5s
+default_stream: general
+streams:
+  - {name: general, report_field: general_lines}
+  - {name: roaming, merge_visible: true, report_field: roaming_lines}
+  - {name: bravo-debug, include_if: include-bravo-debug, report_field: debug_lines}
+files:
+  - {name: alpha.log, site: alpha, stream: general}
+  - {name: bravo.log, site: bravo, stream: general}
+  - {name: alpha-roaming.log, site: alpha, stream: roaming}
+  - {name: bravo-debug.log, site: bravo, stream: bravo-debug}
+  - {name: alpha-routine.log, site: alpha, stream: general, optional: true}
+routers:
+  - {name: edge0, site: alpha, source_ip: 192.0.2.10, hostname: edge0.alpha.example.net}
+  - {name: edge1, site: alpha, source_ip: 192.0.2.11, hostname: edge1.alpha.example.net}
+  - {name: edge2, site: alpha, source_ip: 192.0.2.12, hostname: edge2.alpha.example.net}
+  - {name: gw0, site: bravo, source_ip: 198.51.100.1, hostname: gw0.bravo.example.net}
+toggles:
+  - {name: include-dhcpv6-debug, label: Show DHCPv6 debug, chip: '+dhcpv6-debug'}
+  - {name: hide-low-volume-monitoring, label: Hide low-vol monitoring, chip: '-lowvol-mon'}
+  - {name: include-bravo-debug, label: Show Bravo debug}
+sets:
+  mobile: [laptop-a, tablet-a, laptop-b, phone-a, laptop-c]
+
+# First matching extractor wins. Named captures supply fields for later rules.
+skip_topics: [info, warning, error, critical, debug, packet]
+extractors:
+  - pattern: '^login failure for user\s+(?P<account>\S+)\s+from\s+(?P<client_ip>\S+)\s+via\s+(?P<transport>\S+)'
+    action: login_failure
+  - pattern: '^user\s+(?P<account>\S+)\s+logged\s+(?P<direction>in|out)(?:\s+from\s+(?P<client_ip>\S+))?\s+via\s+(?P<transport>\S+)\s*$'
+    action: 'logged_${direction}'
+  - pattern: '^(?P<interface>[A-Za-z0-9._-]+):\s+packet containing an RA message received on an untrusted port from node \[MAC:\s*(?P<mac>[0-9A-Fa-f:]{17})\]\s*-\s*the packet has been dropped'
+    action: ra_dropped
+  - when: {topics: [wireguard]}
+    pattern: '^(?P<wg_interface>[A-Za-z0-9._-]+):\s+\[(?P<wg_peer>[^\]]+)\]\s+[^:\s]+:\s+(?P<detail>.*)$'
+    action: wg_handshake
+  - when: {any_topic: [wireless, caps]}
+    pattern: '^(?:WDIAG\s*:\s*)?(?P<mac>[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})@(?P<interface>[^\s(]+)(?:\([^)]*\))?\s+.*$'
+  - when: {topics: [script]}
+    pattern: '^(?P<script_name>[A-Za-z0-9._-]+):\s*.*$'
+
+levels:
+  - {level: FLAG, when: {any: [{is: {malformed: 'true'}}, {is: {mismatch: 'true'}}]}}
+  - {level: AUTH, when: {topics: [critical], any: [{is: {action: login_failure}}, {any_topic: [account, ssh]}]}}
+  - {level: CRIT, when: {topics: [critical]}}
+  - {level: AUTH, when: {topics: [error], is: {action: login_failure}}}
+  - {level: ERROR, when: {topics: [error]}}
+  - {level: WARN, when: {topics: [warning]}}
+  - {level: AUTH, when: {is: {action: login_failure}}}
+  - level: OK
+    when:
+      any:
+        - {topics: [ospf], match: {message: '(?i)full|neighbor returned'}}
+        - {match: {message: '(?i)link up|recovered|rejoined'}}
+  - {level: AUTH, when: {any_topic: [account, ssh]}}
+  - {level: DEBUG, when: {topics: [debug]}}
+  - {level: INFO}
+severity_filters:
+  - {name: crit, aliases: [critical], levels: [CRIT]}
+  - {name: error, aliases: [err], levels: [ERROR, CRIT]}
+  - {name: warn, aliases: [warning], levels: [WARN, ERROR, CRIT]}
+  - {name: auth, levels: [AUTH]}
+  - {name: info, levels: [INFO]}
+  - {name: debug, levels: [DEBUG]}
+  - {name: flag, levels: [FLAG]}
+  - {name: ok, levels: [OK]}
+flagged_label: Flagged (mismatch/malformed/ambiguous)
+critical_label: Critical/Auth failures
+critical:
+  any: [{is: {level: CRIT}}, {is: {action: login_failure}}]
+normalize:
+  - pattern: '\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b|\b\d+\b'
+    replacement: '<N>'
+
+# One-to-one correlation, either side may arrive first.
+pairs:
+  - by: [router, account, action]
+    window: 2s
+    when:
+      is: {malformed: 'false', mismatch: 'false'}
+      exclude_topics: &serious [critical, error, warning]
+      topics: [account]
+      match: {action: '^logged_(in|out)$'}
+      any:
+        - {is: {account: dnssync}, match: {router: '^(edge0|gw0)$'}}
+        - {is: {account: netagent}, match: {router: '^edge[12]$'}}
+    left: {is: {transport: rest-api, client_ip: &collector 192.0.2.9}}
+    right: {is: {transport: api, client_ip: ''}}
+    paired:
+      id: hide-paired-service-api
+      disposition: hide
+      reason: 'Paired ${account} REST API (192.0.2.9) + source-less API ${action} on ${router} within ${window}'
+    ambiguous:
+      id: flag-ambiguous-service-pair
+      disposition: flag
+      level: FLAG
+      reason: 'Ambiguous multiple ${account} API pair candidates on ${router} within ${window}'
+    unmatched_left:
+      id: show-unmatched-service-api
+      disposition: show
+      reason: 'Unmatched REST API ${action} for ${account} from ${client_ip} on ${router}'
+    unmatched_right:
+      id: show-unmatched-service-api
+      disposition: show
+      reason: 'Unmatched source-less API ${action} for ${account} on ${router} (never inferred from timing alone)'
+trackers:
+  - name: printer
+    label: 'Bravo office printer (02:00:5E:10:00:55)'
+    replay_label: Bravo printer tracker
+    legacy_printer_stats: true
+
+# First matching rule wins. Variants can share a reporting ID.
+rules:
+  - id: flag-malformed
+    when: {is: {malformed: 'true'}}
+    disposition: flag
+    level: FLAG
+    reason: 'Malformed or unrecognized log line: ${parse_error}'
+  - id: flag-identity-mismatch
+    when: {is: {mismatch: 'true'}}
+    disposition: flag
+    level: FLAG
+    reason: 'Sender IP, reported hostname, or file mismatch: ${identity_flags}'
+  - id: group-ra-guard
+    when: {is: {action: ra_dropped}, topics: [bridge, warning]}
+    disposition: group
+    group:
+      prefix: ra-guard
+      by: [router, interface, mac]
+      window: 1h
+      summary: 'RA blocked on ${interface}${repeats} (${mac})'
+    reason: 'RA Guard warning grouped per router (${router}), interface (${interface}), source MAC (${mac}), and hour'
+  - id: show-auth-failure
+    when: {is: {action: login_failure}}
+    disposition: show
+    reason: 'Authentication failure for user ${account} from ${client_ip} via ${transport}'
+  - id: show-roaming-serious
+    when: {is: {stream: roaming}, any_topic: *serious}
+    disposition: show
+    reason: Serious wireless/CAPsMAN event surfaced from alpha-roaming.log
+  - id: show-serious
+    when: {any_topic: *serious}
+    disposition: show
+    reason: 'Serious severity topic (${topics}) takes priority over quiet rules'
+  - id: show-roaming-serious
+    when:
+      is: {stream: roaming}
+      any:
+        - {any_topic: [caps, manager], match: {message: '(?i)disconnect|lost|join|timeout|fail'}}
+        - {match: {message: '(?i)cap disconnected|lost connection|controller.*fail|fail.*controller'}}
+    disposition: show
+    reason: Serious CAP/controller state transition in alpha-roaming.log
+  - id: hide-roaming-routine
+    when: {is: {stream: roaming}}
+    disposition: hide
+    reveal_on_stream: true
+    reason: Routine WDIAG wireless/CAPsMAN info/debug in alpha-roaming.log
+  - id: hide-monitoring-session
+    when:
+      <<: &monitoring
+        topics: [account]
+        is: {account: monitoring, client_ip: *collector, transport: api}
+        match: {action: '^logged_(in|out)$'}
+      any: [{is: {router: edge0}}, {enabled: hide-low-volume-monitoring}]
+    disposition: hide
+    reason: 'Routine monitoring ${action} from collector (${client_ip}) via api on ${router}'
+  - id: show-monitoring-low-volume
+    when: *monitoring
+    disposition: show
+    reason: 'Low-volume device (${router}) monitoring session visible pending review (enable with --enable hide-low-volume-monitoring)'
+  - id: hide-mobile-wg-handshake
+    when:
+      topics: [wireguard, info]
+      is: {router: edge0, wg_interface: wireguard1}
+      in_set: {wg_peer: mobile}
+      match: {detail: '^Handshake for peer did not complete after (?:5 seconds, retrying(?:\s*\(try\s+\d+\))?|20 attempts, giving up)\s*$'}
+    disposition: hide
+    reason: 'Routine mobile WireGuard handshake retry/give-up for peer ${wg_peer} on edge0 wireguard1'
+  - id: hide-bravo-printer-reconnect
+    when:
+      <<: &printer
+        topics: [wireless, info]
+        is: {router: gw0, mac: '02:00:5E:10:00:55'}
+      match: {message: '^(?:WDIAG\s*:\s*)?[A-F0-9:]{17}@[^\s]+\s+disconnected,\s+connection lost,\s+signal strength\b'}
+    disposition: hide
+    start: printer
+    reason: 'Routine Bravo office printer (${mac}) connection-lost message (duration tracked separately)'
+  - id: hide-bravo-printer-reconnect
+    when:
+      <<: *printer
+      match: {message: '^(?:WDIAG\s*:\s*)?[A-F0-9:]{17}@[^\s]+\s+connected,\s+signal strength\b'}
+    disposition: hide
+    end: printer
+    reason: 'Routine Bravo office printer (${mac}) ordinary reconnect message'
+  - id: show-dhcpv6-pd-debug
+    when:
+      <<: &pd
+        is: {router: edge0}
+        topics: [dhcp, debug]
+        match: {message: '^ALPHA-PD-DHCP'}
+      enabled: include-dhcpv6-debug
+    disposition: show
+    reason: ALPHA-PD-DHCP debug detail shown (toggle enabled)
+  - id: toggle-dhcpv6-pd-debug
+    when: *pd
+    disposition: hide
+    reason: ALPHA-PD-DHCP debug detail hidden by default (use --enable include-dhcpv6-debug or TUI filter toggle)
+  - id: show-default
+    disposition: show
+    reason: Visible by default (no quiet rule matched)

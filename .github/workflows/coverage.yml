@@ -1,0 +1,96 @@
+name: Coverage
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  COVERPKG: github.com/naterator/roscope,github.com/naterator/roscope/cmd/roscope,github.com/naterator/roscope/internal/releaseattest,github.com/naterator/roscope/internal/settings,github.com/naterator/roscope/internal/theme,github.com/naterator/roscope/internal/tui,github.com/naterator/roscope/internal/update,github.com/naterator/roscope/pkg/roscope
+
+jobs:
+  unit:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Run unit tests with coverage data
+        run: |
+          mkdir -p coverage/unit
+          go test -count=1 -cover -coverpkg="$COVERPKG" ./... \
+            -args -test.gocoverdir="$GITHUB_WORKSPACE/coverage/unit"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-unit
+          path: coverage/unit
+          if-no-files-found: error
+
+  smoke:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build coverage binary and run smoke tests
+        run: |
+          mkdir -p coverage/smoke
+          go build -trimpath -cover -coverpkg="$COVERPKG" -o roscope-cover .
+          GOCOVERDIR="$GITHUB_WORKSPACE/coverage/smoke" python3 scripts/smoke_native.py ./roscope-cover
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-smoke
+          path: coverage/smoke
+          if-no-files-found: error
+
+  merge:
+    name: Merge coverage
+    if: needs.unit.result == 'success' && needs.smoke.result == 'success'
+    needs: [unit, smoke]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-unit
+          path: coverage/unit
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-smoke
+          path: coverage/smoke
+      - name: Merge profiles and enforce coverage floor
+        shell: bash
+        run: |
+          mkdir -p coverage/merged
+          go tool covdata merge -i=coverage/unit,coverage/smoke -o=coverage/merged
+          go tool covdata textfmt -i=coverage/merged -o=cover.out
+          go tool cover -func=cover.out | tee coverage-summary.txt
+          bash scripts/check_coverage.sh cover.out .coverage-floor | tee -a coverage-summary.txt
+          {
+            echo '### Unit coverage'
+            go tool covdata percent -i=coverage/unit
+            echo '### Merged coverage'
+            go tool covdata percent -i=coverage/merged
+            tail -1 coverage-summary.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: merged-coverage
+          path: |
+            cover.out
+            coverage-summary.txt

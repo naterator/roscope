@@ -1,0 +1,157 @@
+name: Verify published release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to verify (defaults to latest)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  releases:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      selected: ${{ steps.tags.outputs.selected }}
+      commit: ${{ steps.tags.outputs.commit }}
+    steps:
+      - id: tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          selected=$REQUESTED_TAG
+          if [[ -z "$selected" ]]; then
+            selected=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          fi
+          if [[ ! "$selected" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo '::error::Expected a version tag such as 1.2.3 or v1.2.3.'
+            exit 1
+          fi
+          gh release view "$selected" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$selected" --jq .sha)
+          printf 'selected=%s\ncommit=%s\n' "$selected" "$commit" >> "$GITHUB_OUTPUT"
+
+  assets:
+    needs: releases
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: |
+            scripts/check_release_assets.sh
+            scripts/release_assets.sh
+            scripts/build.sh
+          sparse-checkout-cone-mode: false
+      - name: Verify assets and signed attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.releases.outputs.selected }}
+        run: |
+          set -euo pipefail
+          asset_dir="$RUNNER_TEMP/published-assets"
+          mkdir -p "$asset_dir"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern '*' --dir "$asset_dir"
+          gh release verify "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --format json \
+            --jq '.verificationResult.statement.subject[] | select(.digest.sha256) | [.digest.sha256, .name] | join("  ")' \
+            > "$RUNNER_TEMP/attested-assets.sha256"
+          (cd "$asset_dir" && sha256sum --check --strict "$RUNNER_TEMP/attested-assets.sha256" && \
+            diff -u <(cut -c67- "$RUNNER_TEMP/attested-assets.sha256" | LC_ALL=C sort) \
+              <(find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort))
+          ALL_PLATFORMS=auto bash .release-workflow/scripts/check_release_assets.sh "$asset_dir"
+
+  verify:
+    needs: releases
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86-64
+            runner: ubuntu-26.04
+            raw: roscope-linux-amd64
+            updater: true
+          - name: Linux ARM64
+            runner: ubuntu-24.04-arm
+            raw: roscope-linux-arm64
+          - name: Windows x86-64
+            runner: windows-2025
+            raw: roscope-windows-amd64.exe
+            updater: true
+          - name: Windows ARM64
+            runner: windows-11-arm
+            raw: roscope-windows-arm64.exe
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      RELEASE_TAG: ${{ needs.releases.outputs.selected }}
+      RELEASE_COMMIT: ${{ needs.releases.outputs.commit }}
+      RAW_ASSET: ${{ matrix.raw }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: scripts/smoke_native.py
+          sparse-checkout-cone-mode: false
+      - name: Verify and smoke Unix asset
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          asset_dir="$RUNNER_TEMP/roscope-release-verify"
+          mkdir -p "$asset_dir"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$RAW_ASSET" --dir "$asset_dir"
+          gh release verify-asset "$RELEASE_TAG" "$asset_dir/$RAW_ASSET" --repo "$GITHUB_REPOSITORY"
+          chmod +x "$asset_dir/$RAW_ASSET"
+          python3 .release-workflow/scripts/smoke_native.py "$asset_dir/$RAW_ASSET"
+      - name: Verify and smoke Windows asset
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $assetDir = Join-Path $env:RUNNER_TEMP 'roscope-release-verify'
+          New-Item -ItemType Directory -Path $assetDir -Force | Out-Null
+          $raw = Join-Path $assetDir $env:RAW_ASSET
+          gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --pattern $env:RAW_ASSET --dir $assetDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release verify-asset $env:RELEASE_TAG $raw --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python .release-workflow/scripts/smoke_native.py $raw
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.updater
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          path: .release-source
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: matrix.updater
+        with:
+          go-version-file: .release-source/go.mod
+          cache: false
+      - name: Install the published release with ROScope
+        if: matrix.updater
+        shell: bash
+        working-directory: .release-source
+        run: |
+          launcher="$RUNNER_TEMP/roscope-updater"
+          if [[ "$RUNNER_OS" == Windows ]]; then launcher+=".exe"; fi
+          go build -trimpath -o "$launcher" .
+          "$launcher" update --version "$RELEASE_TAG"
+          version=$("$launcher" version --json)
+          grep -Fq '"version": "'"$RELEASE_TAG"'"' <<< "$version" || grep -Fq '"version":"'"$RELEASE_TAG"'"' <<< "$version"
+          grep -Fq '"commit": "'"$RELEASE_COMMIT"'"' <<< "$version" || grep -Fq '"commit":"'"$RELEASE_COMMIT"'"' <<< "$version"

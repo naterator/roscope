@@ -1,0 +1,2 @@
+2026-12-20T00:00:50.000+00:00 received=2026-12-20T00:00:50.004000+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=wireless,info  WDIAG : 02:11:22:33:44:66@edge2-5g(corp-wifi) roamed to 02:11:22:33:44:66@edge1-5g(corp-wifi), signal strength -55
+2026-12-20T00:00:51.000+00:00 received=2026-12-20T00:01:05.000000+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=caps,error  WDIAG : CAP edge2.alpha.example.net disconnected unexpectedly

@@ -1,0 +1,15 @@
+/roscope
+/roscope.exe
+/roscope-smoke
+/roscope-smoke.exe
+/roscope-cover
+/roscope-linux-smoke
+/bin/
+/dist/
+/cover.out
+/coverage-summary.txt
+/.cover/
+/coverage/
+__pycache__/
+*.pyc
+.DS_Store

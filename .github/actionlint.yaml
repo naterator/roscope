@@ -1,0 +1,10 @@
+# Runner labels introduced after actionlint's built-in catalog.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
+    - ubuntu-26.04-arm
+    - macos-26
+    - macos-26-intel
+    - windows-2025
+    - windows-11-arm
+version: 2

@@ -1,0 +1,55 @@
+name: Quality and nightly checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 6 * * 0,2-6'
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  race:
+    name: shuffled race suite (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Run shuffled race suite
+        run: go test -race -count=3 -shuffle=on -timeout=35m ./...
+      - name: Run native smoke tests without cache
+        run: make smoke
+
+  reproducible:
+    name: reproducible release build
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build every release target
+        run: VERSION=nightly COMMIT="$GITHUB_SHA" BUILD_DATE=1980-01-01T00:00:00Z bash scripts/build.sh dist
+      - name: Compare two clean release builds on the weekly run
+        if: github.event.schedule == '17 6 * * 1'
+        run: |
+          VERSION=nightly COMMIT="$GITHUB_SHA" BUILD_DATE=1980-01-01T00:00:00Z \
+            GOCACHE="$RUNNER_TEMP/reproducibility-go-cache" bash scripts/build.sh "$RUNNER_TEMP/reproducibility-dist"
+          for checksum in dist/*.sha256; do
+            diff -u "$checksum" "$RUNNER_TEMP/reproducibility-dist/${checksum##*/}"
+          done

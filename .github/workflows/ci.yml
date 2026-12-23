@@ -1,0 +1,229 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  native:
+    name: native (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-26.04
+            goos: linux
+            goarch: amd64
+          - runner: ubuntu-26.04-arm
+            goos: linux
+            goarch: arm64
+          - runner: windows-2025
+            goos: windows
+            goarch: amd64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: go
+        if: runner.os != 'Windows'
+        uses: ./.github/actions/setup-go
+        with:
+          cache-name: native-${{ runner.os == 'macOS' && 'macos' || 'linux' }}
+      - id: windows-go
+        if: runner.os == 'Windows'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Report Go cache result
+        if: always()
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo 'Go cache: disabled on Windows' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Go cache exact hit: ${{ steps.go.outputs.cache-hit }}' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Check formatting, tests, smoke, and release helpers on Unix
+        if: runner.os != 'Windows'
+        run: |
+          test "$(go env GOOS)" = "${{ matrix.goos }}"
+          test "$(go env GOARCH)" = "${{ matrix.goarch }}"
+          make ci
+          if [ "${{ matrix.goos }}" = linux ]; then
+            CGO_ENABLED=0 go build -trimpath -ldflags "-X main.Version=ci -X main.Commit=$GITHUB_SHA -X main.BuildDate=ci" -o roscope-linux-smoke .
+            python3 scripts/verify_linux_binary.py ./roscope-linux-smoke --arch "${{ matrix.goarch }}"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.goos == 'linux'
+        with:
+          name: roscope-linux-smoke-${{ matrix.goarch }}
+          path: roscope-linux-smoke
+          if-no-files-found: error
+      - name: Check tests, smoke, and release helpers on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          go vet ./...
+          go test -race -timeout=20m ./...
+          test "$(go env GOOS)" = "${{ matrix.goos }}"
+          test "$(go env GOARCH)" = "${{ matrix.goarch }}"
+          go build -trimpath -ldflags "-X main.Version=ci -X main.Commit=$GITHUB_SHA -X main.BuildDate=ci" -o roscope-smoke.exe .
+          python scripts/smoke_native.py ./roscope-smoke.exe
+          bash scripts/test_release_targets.sh
+      - name: Save Go cache
+        if: runner.os != 'Windows' && github.ref == 'refs/heads/main' && steps.go.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go.outputs.cache-paths }}
+          key: ${{ steps.go.outputs.cache-key }}
+
+  linux-minimal:
+    needs: native
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-26.04
+            goarch: amd64
+          - runner: ubuntu-26.04-arm
+            goarch: arm64
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ubuntu:22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: roscope-linux-smoke-${{ matrix.goarch }}
+          path: dist
+      - name: Restore executable bit
+        run: chmod +x "dist/roscope-linux-smoke"
+      - name: Install minimal runtime smoke dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install --yes ca-certificates python3
+      - name: Verify static binary and CLI smoke
+        run: python3 scripts/verify_linux_binary.py "dist/roscope-linux-smoke" --arch "${{ matrix.goarch }}"
+
+  cross-check:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: go
+        uses: ./.github/actions/setup-go
+        with:
+          cache-name: cross-check
+      - name: Type-check every release target
+        run: bash scripts/check_cross_targets.sh
+      - name: Check shell scripts and commit-message policy
+        run: |
+          shellcheck -x -P SCRIPTDIR scripts/*.sh scripts/hooks/commit-msg
+          bash scripts/test_commit_hygiene.sh
+      - name: Save Go cache
+        if: github.ref == 'refs/heads/main' && steps.go.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go.outputs.cache-paths }}
+          key: ${{ steps.go.outputs.cache-key }}
+
+  govulncheck:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Run pinned Go vulnerability scan
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  workflow-lint:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Validate GitHub workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+      - name: Validate composite action shell
+        run: scripts/lint_actions.sh
+
+  commit-hygiene:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Check commit messages and signatures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_BEFORE: ${{ github.event.before }}
+        run: bash scripts/check_commit_hygiene.sh
+
+  ci-summary:
+    if: always()
+    needs: [native, linux-minimal, cross-check, govulncheck, workflow-lint, commit-hygiene]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Summarize CI jobs and durations
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: |
+          if ! gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --json jobs > "$RUNNER_TEMP/ci-jobs.json"; then
+            echo '::warning::GitHub job timings are unavailable. Showing the workflow results.'
+            printf '{}\n' > "$RUNNER_TEMP/ci-jobs.json"
+          fi
+          python3 - "$RUNNER_TEMP/ci-jobs.json" <<'PY'
+          import json
+          import os
+          from datetime import datetime
+          from pathlib import Path
+
+          data = json.loads(Path(os.environ["RUNNER_TEMP"], "ci-jobs.json").read_text())
+          jobs = data.get("jobs") or [
+              {"name": name, "conclusion": dependency["result"]}
+              for name, dependency in json.loads(os.environ["CI_NEEDS"]).items()
+          ]
+          lines = ["### CI job summary", "", "| Job | Result | Duration |", "| --- | --- | ---: |"]
+          for job in jobs:
+              started = job.get("startedAt")
+              completed = job.get("completedAt")
+              duration = "—"
+              if started and completed:
+                  begin = datetime.fromisoformat(started.replace("Z", "+00:00"))
+                  end = datetime.fromisoformat(completed.replace("Z", "+00:00"))
+                  minutes, seconds = divmod(int((end - begin).total_seconds()), 60)
+                  duration = f"{minutes}m {seconds:02d}s"
+              lines.append(f"| {job['name']} | {job.get('conclusion') or 'in progress'} | {duration} |")
+          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text("\n".join(lines) + "\n")
+          PY

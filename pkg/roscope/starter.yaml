@@ -1,0 +1,46 @@
+# Used only by the setup wizard, after the user supplies the network inventory.
+version: 1
+header: '^(?P<timestamp>\S+)(?:\s+received=(?P<received>\S+))?\s+source=(?P<source_ip>\S+)\s+host=(?P<reported_host>\S+)\s+tag=(?P<topics>\S+)(?:\s+(?P<message>.*))?$'
+redact:
+  - pattern: '(?i)(https?://[^\s?]+\?)[^\s"'']+'
+    replacement: '${1}[redacted]'
+clock_skew: 5s
+default_stream: general
+streams:
+  - {name: general}
+skip_topics: [critical, error, warning, info, debug, packet]
+levels:
+  - {level: CRIT, when: {topics: [critical]}}
+  - {level: ERROR, when: {topics: [error]}}
+  - {level: WARN, when: {topics: [warning]}}
+  - {level: DEBUG, when: {topics: [debug]}}
+  - {level: INFO}
+severity_filters:
+  - {name: crit, levels: [CRIT]}
+  - {name: error, levels: [CRIT, ERROR]}
+  - {name: warn, levels: [CRIT, ERROR, WARN]}
+  - {name: info, levels: [INFO]}
+  - {name: debug, levels: [DEBUG]}
+  - {name: flag, levels: [FLAG]}
+critical: {is: {level: CRIT}}
+rules:
+  - id: integrity
+    when: {any: [{is: {malformed: 'true'}}, {is: {mismatch: 'true'}}, {is: {clock_skew: 'true'}}]}
+    disposition: flag
+    level: FLAG
+    reason: 'Check record: ${identity_flags}'
+  - id: important
+    when: {any_topic: [critical, error, warning]}
+    disposition: show
+    reason: 'Severity topic: ${topics}'
+  - id: repeats
+    when: {topics: [info], exclude_topics: [critical, error, warning], is: {malformed: 'false', mismatch: 'false'}}
+    disposition: group
+    group:
+      by: [site, router, stream, topics, message]
+      window: 1m
+      summary: '${message}${repeats}'
+    reason: Repeated informational message in the same minute
+  - id: visible
+    disposition: show
+    reason: Shown by default

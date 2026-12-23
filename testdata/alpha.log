@@ -1,0 +1,29 @@
+2026-12-20T00:00:01.100+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=system,info,account  user monitoring logged in from 192.0.2.9 via api
+2026-12-20T00:00:01.150+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=system,info,account  user monitoring logged out from 192.0.2.9 via api
+2026-12-20T00:00:02.000+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=system,info,account  user monitoring logged in from 198.51.100.44 via api
+2026-12-20T00:00:03.100+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=system,info,account  user dnssync logged in from 192.0.2.9 via rest-api
+2026-12-20T00:00:03.250+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=system,info,account  user dnssync logged in via api
+2026-12-20T00:00:04.000+00:00 source=192.0.2.12 host=edge2.alpha.example.net tag=system,info,account  user netagent logged out via api
+2026-12-20T00:00:04.080+00:00 source=192.0.2.12 host=edge2.alpha.example.net tag=system,info,account  user netagent logged out from 192.0.2.9 via rest-api
+2026-12-20T00:00:10.000+00:00 source=192.0.2.11 host=edge1.alpha.example.net tag=system,info,account  user netagent logged in via api
+2026-12-20T00:00:15.000+00:00 source=192.0.2.11 host=edge1.alpha.example.net tag=system,info,account  user netagent logged in from 192.0.2.9 via rest-api
+2026-12-20T00:00:15.010+00:00 source=192.0.2.11 host=edge1.alpha.example.net tag=system,info,account  user netagent logged in from 192.0.2.9 via rest-api
+2026-12-20T00:00:15.020+00:00 source=192.0.2.11 host=edge1.alpha.example.net tag=system,info,account  user netagent logged in via api
+2026-12-20T00:00:20.000+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=wireguard,info  wireguard1: [laptop-a] AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=: Handshake for peer did not complete after 5 seconds, retrying (try 2)
+2026-12-20T00:00:21.000+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=wireguard,info  wireguard1: [laptop-c] BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=: Handshake for peer did not complete after 20 attempts, giving up
+2026-12-20T00:00:22.000+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=wireguard,info  wireguard1: [gw0] CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=: Handshake for peer did not complete after 5 seconds, retrying (try 2)
+2026-12-20T00:00:23.000+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=wireguard,info  wireguard1: [roguepeer] DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD=: Handshake for peer did not complete after 5 seconds, retrying (try 1)
+2026-12-20T00:00:25.000+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=dhcp,debug,packet  ALPHA-PD-DHCP : -> ia_pd: 2001:db8:1::/64
+2026-12-20T00:00:25.100+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=dhcp,debug  ALPHA-PD-DHCP : renew scheduled
+2026-12-20T00:00:26.000+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=script,error,debug  alpha-ipv6-ddns: HTTPS provider update failed
+2026-12-20T00:00:30.000+00:00 source=192.0.2.11 host=edge1.alpha.example.net tag=bridge,warning  ether2: packet containing an RA message received on an untrusted port from node [MAC: 02:AA:BB:CC:DD:01] - the packet has been dropped
+2026-12-20T00:00:31.000+00:00 source=192.0.2.11 host=edge1.alpha.example.net tag=bridge,warning  ether2: packet containing an RA message received on an untrusted port from node [MAC: 02:AA:BB:CC:DD:01] - the packet has been dropped
+2026-12-20T00:00:32.000+00:00 source=192.0.2.11 host=edge1.alpha.example.net tag=bridge,warning  ether2: packet containing an RA message received on an untrusted port from node [MAC: 02:AA:BB:CC:DD:01] - the packet has been dropped
+2026-12-20T00:00:33.000+00:00 source=192.0.2.11 host=edge1.alpha.example.net tag=bridge,warning  wifi2: packet containing an RA message received on an untrusted port from node [MAC: 02:AA:BB:CC:DD:02] - the packet has been dropped
+2026-12-20T00:00:34.000+00:00 source=192.0.2.12 host=edge2.alpha.example.net tag=bridge,warning  ether2: packet containing an RA message received on an untrusted port from node [MAC: 02:AA:BB:CC:DD:03] - the packet has been dropped
+2026-12-20T00:00:40.000+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=system,error,critical  login failure for user backups from 198.51.100.20 via ssh
+2026-12-20T00:00:41.000+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=script,info  ddns-force-update: Response: ERROR: Address 198.51.100.10 has not changed.
+2026-12-20T00:00:42.000+00:00 source=192.0.2.10 host=edge0.alpha.example.net tag=ospf,info  Neighbor 198.51.100.7 returned to Full
+2026-12-20T00:00:45.000+00:00 source=192.0.2.11 host=edge2.alpha.example.net tag=system,info  spoofed host mismatch test
+2026-12-20T00:00:46.000+00:00 source=192.0.2.11 host=edge1.alpha.example.net tag=system,info,account  user monitoring logged in from 192.0.2.9 via api
+this is a malformed raw line without valid rsyslog fields

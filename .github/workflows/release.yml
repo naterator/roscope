@@ -1,0 +1,323 @@
+name: Draft release assets
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+      - '[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to build into a draft release
+        required: true
+        type: string
+      use_manual_ci:
+        description: Use manually dispatched CI on main after a missed push trigger
+        default: false
+        type: boolean
+      all_platforms:
+        description: Also build extended/bespoke platforms (BSDs, illumos, Plan 9, Solaris)
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  ALL_PLATFORMS: ${{ inputs.all_platforms && 'true' || 'false' }}
+
+jobs:
+  package:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - name: Validate release tag
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Expected a version tag such as 1.2.3 or v1.2.3."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: source
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: |
+            scripts/build.sh
+            scripts/release_helpers.sh
+            scripts/release_assets.sh
+            scripts/check_release_formats.sh
+            scripts/smoke_native.py
+            scripts/verify_linux_binary.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify annotated signed release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . .release-workflow/scripts/release_helpers.sh
+          release_verify_tag_signature "$GITHUB_REPOSITORY" "$RELEASE_TAG"
+      - name: Run native tests
+        run: |
+          go vet ./...
+          go test -race -timeout=20m ./...
+      - name: Require green CI for the release commit
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+          RELEASE_CI_EVENT: ${{ inputs.use_manual_ci && 'workflow_dispatch' || 'push' }}
+        run: |
+          . .release-workflow/scripts/release_helpers.sh
+          release_wait_for_ci "$GITHUB_REPOSITORY" "$RELEASE_COMMIT"
+      - name: Build every release target
+        env:
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          BUILD_DATE=$(git show -s --format=%cI "$RELEASE_COMMIT")
+          VERSION="$RELEASE_TAG" COMMIT="$RELEASE_COMMIT" BUILD_DATE="$BUILD_DATE" \
+            bash .release-workflow/scripts/build.sh
+      - name: Check raw binary growth
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAX_GROWTH_PERCENT: 10
+        shell: bash
+        run: |
+          previous=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 \
+            --exclude-drafts --exclude-pre-releases --json tagName --jq '.[0].tagName // empty')
+          if [[ -z "$previous" ]]; then
+            echo 'No previous release to use for the size budget.'
+            exit 0
+          fi
+          sizes=$(gh release view "$previous" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[] | select(.name | test("^roscope-[a-z0-9-]+(\\.exe)?$")) | [.name, .size] | @tsv')
+          while IFS=$'\t' read -r name previous_bytes; do
+            [[ -f "dist/$name" && "$previous_bytes" -gt 0 ]] || continue
+            current_bytes=$(wc -c < "dist/$name")
+            if ((current_bytes * 100 > previous_bytes * (100 + MAX_GROWTH_PERCENT))); then
+              echo "::error::$name grew from $previous_bytes to $current_bytes bytes, above the ${MAX_GROWTH_PERCENT}% budget."
+              exit 1
+            fi
+          done <<< "$sizes"
+      - name: Verify release binary formats
+        run: bash .release-workflow/scripts/check_release_formats.sh dist
+      - name: Smoke release binary
+        env:
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          RELEASE_TAG="$RELEASE_TAG" RELEASE_COMMIT="$RELEASE_COMMIT" \
+            python3 .release-workflow/scripts/smoke_native.py "./dist/roscope-linux-amd64"
+          chmod +x ./dist/roscope-linux-amd64
+          python3 .release-workflow/scripts/verify_linux_binary.py ./dist/roscope-linux-amd64 --arch amd64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: roscope-release-assets
+          path: dist/roscope-*
+          if-no-files-found: error
+
+  linux-minimal:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-26.04
+            goarch: amd64
+          - runner: ubuntu-26.04-arm
+            goarch: arm64
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ubuntu:22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: scripts/verify_linux_binary.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: roscope-release-assets
+          path: dist
+      - name: Install minimal runtime smoke dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install --yes ca-certificates python3
+      - name: Verify static binary and CLI smoke
+        run: |
+          chmod +x "dist/roscope-linux-${{ matrix.goarch }}"
+          python3 scripts/verify_linux_binary.py "dist/roscope-linux-${{ matrix.goarch }}" --arch "${{ matrix.goarch }}"
+
+  verify-assets:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-26.04
+            raw: roscope-linux-amd64
+            formats: gz xz
+          - runner: ubuntu-26.04-arm
+            raw: roscope-linux-arm64
+            formats: gz xz
+          - runner: ubuntu-26.04
+            raw: roscope-linux-arm
+            formats: gz xz
+            qemu: true
+          - runner: windows-2025
+            raw: roscope-windows-amd64.exe
+            formats: zip
+          - runner: windows-11-arm
+            raw: roscope-windows-arm64.exe
+            formats: zip
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: scripts/smoke_native.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: roscope-release-assets
+          path: dist
+      - name: Install ARMv7 emulator
+        if: matrix.qemu == true
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes qemu-user
+      - name: Verify and smoke Unix asset
+        if: runner.os != 'Windows'
+        env:
+          RAW_ASSET: ${{ matrix.raw }}
+          ASSET_FORMATS: ${{ matrix.formats }}
+          USE_QEMU: ${{ matrix.qemu || false }}
+          RELEASE_COMMIT: ${{ needs.package.outputs.commit }}
+        run: |
+          set -euo pipefail
+          raw="dist/$RAW_ASSET"
+          checksum() {
+            local file=$1 expected actual
+            expected=$(awk 'NF {print $1; exit}' "$file.sha256")
+            if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$file" | awk '{print $1}'); else actual=$(shasum -a 256 "$file" | awk '{print $1}'); fi
+            [[ "$expected" == "$actual" ]] || { echo "checksum mismatch for $file" >&2; exit 1; }
+          }
+          smoke() {
+            local binary=$1
+            chmod +x "$binary"
+            if [[ "$USE_QEMU" == true ]]; then
+              qemu_arm=$(command -v qemu-arm-static || command -v qemu-arm)
+              version=$("$qemu_arm" "$binary" version --json)
+              grep -Fq '"version": "'"$RELEASE_TAG"'"' <<< "$version" || grep -Fq '"version":"'"$RELEASE_TAG"'"' <<< "$version"
+              grep -Fq '"commit": "'"$RELEASE_COMMIT"'"' <<< "$version" || grep -Fq '"commit":"'"$RELEASE_COMMIT"'"' <<< "$version"
+            else
+              RELEASE_TAG="$RELEASE_TAG" RELEASE_COMMIT="$RELEASE_COMMIT" \
+                python3 .release-workflow/scripts/smoke_native.py "$binary"
+            fi
+          }
+          checksum "$raw"
+          smoke "$raw"
+          for format in $ASSET_FORMATS; do
+            archive="$raw.$format"
+            checksum "$archive"
+            unpacked=$(mktemp)
+            case "$format" in
+              gz) gzip -dc "$archive" > "$unpacked" ;;
+              xz) xz -dc "$archive" > "$unpacked" ;;
+              *) echo "unexpected Unix asset format: $format" >&2; exit 1 ;;
+            esac
+            smoke "$unpacked"
+            rm -f "$unpacked"
+          done
+      - name: Verify and smoke Windows asset
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          RAW_ASSET: ${{ matrix.raw }}
+          RELEASE_COMMIT: ${{ needs.package.outputs.commit }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $raw = Join-Path 'dist' $env:RAW_ASSET
+          $line = Get-Content -Raw "$raw.sha256"
+          if ($line -notmatch '^(?<hash>[0-9a-fA-F]{64})\s+\*?(?<name>[^\s]+)\s*$' -or $Matches.name -ne $env:RAW_ASSET) { throw "invalid checksum record for $raw" }
+          if ((Get-FileHash -Algorithm SHA256 $raw).Hash -ne $Matches.hash) { throw "checksum mismatch for $raw" }
+          $archiveName = $env:RAW_ASSET -replace '\.exe$', '.zip'
+          $archive = Join-Path 'dist' $archiveName
+          $line = Get-Content -Raw "$archive.sha256"
+          if ($line -notmatch '^(?<hash>[0-9a-fA-F]{64})\s+\*?(?<name>[^\s]+)\s*$' -or $Matches.name -ne $archiveName) { throw "invalid checksum record for $archive" }
+          if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne $Matches.hash) { throw "checksum mismatch for $archive" }
+          $extract = Join-Path $env:RUNNER_TEMP ("roscope-asset-" + [guid]::NewGuid())
+          Expand-Archive -LiteralPath $archive -DestinationPath $extract
+          $members = @(Get-ChildItem -File $extract)
+          if ($members.Count -ne 1 -or $members[0].Name -ne 'roscope.exe') { throw "$archive must contain only roscope.exe" }
+          $python = (Get-Command python -ErrorAction Stop).Source
+          & $python .release-workflow/scripts/smoke_native.py $raw
+          if ($LASTEXITCODE -ne 0) { throw 'native smoke failed' }
+          & $python .release-workflow/scripts/smoke_native.py $members[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw 'archive smoke failed' }
+
+  upload:
+    needs: [package, linux-minimal, verify-assets]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: |
+            scripts/release_helpers.sh
+            scripts/check_release_assets.sh
+            scripts/release_assets.sh
+            scripts/build.sh
+            scripts/check_release_formats.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: roscope-release-assets
+          path: dist
+      - name: Verify checksums
+        working-directory: dist
+        run: sha256sum -c roscope-*.sha256
+      - name: Verify release asset contract
+        run: bash .release-workflow/scripts/check_release_assets.sh dist
+      - name: Verify release binary formats
+        run: bash .release-workflow/scripts/check_release_formats.sh dist
+      - name: Attach binaries to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ needs.package.outputs.commit }}
+        run: |
+          . .release-workflow/scripts/release_helpers.sh
+          release_verify_tag_commit "$GITHUB_REPOSITORY" "$RELEASE_TAG" "$RELEASE_COMMIT"
+          release_verify_tag_signature "$GITHUB_REPOSITORY" "$RELEASE_TAG"
+          if draft=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
+            [[ "$draft" == true ]] || { echo "::error::Release $RELEASE_TAG is already published. Use a new version tag."; exit 1; }
+          else
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" dist/roscope-* --repo "$GITHUB_REPOSITORY" --clobber
+          echo 'Assets are ready in the draft release. Enable release immutability before publishing.'
