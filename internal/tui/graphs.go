@@ -272,32 +272,75 @@ func graphsInnerWidth(width int) int {
 // graphsBox renders a rounded panel/card box of exact width. When title is
 // empty no title row is inserted (cards draw their own header inside body).
 func graphsBox(title string, titleStyle, borderStyle lipgloss.Style, body []string, width int) []string {
+	return graphsBoxStyled(title, titleStyle, borderStyle, body, width, false, false, "", borderStyle)
+}
+
+// graphsBoxStyled renders a panel box with optional focus (double-line border
+// and `[f zoom]` hint) or fullscreen zoom (`[FULLSCREEN · f/Esc back]`) chrome.
+func graphsBoxStyled(title string, titleStyle, borderStyle lipgloss.Style, body []string, width int, focused, zoomed bool, hintText string, hintStyle lipgloss.Style) []string {
 	if width <= 0 {
 		return nil
 	}
+	tl, tr, bl, br, hCh, vCh := "╭", "╮", "╰", "╯", "─", "│"
+	if focused || zoomed {
+		tl, tr, bl, br, hCh, vCh = "╔", "╗", "╚", "╝", "═", "║"
+	}
 	if width < 4 {
 		lines := make([]string, 0, len(body)+2)
-		lines = append(lines, borderStyle.Render(strings.Repeat("─", width)))
+		lines = append(lines, borderStyle.Render(strings.Repeat(hCh, width)))
 		for _, line := range body {
 			lines = append(lines, viewColumn(line, width))
 		}
-		lines = append(lines, borderStyle.Render(strings.Repeat("─", width)))
+		lines = append(lines, borderStyle.Render(strings.Repeat(hCh, width)))
 		return lines
 	}
 	innerW := width - 4
-	side := borderStyle.Render("│")
-	top := borderStyle.Render("╭" + strings.Repeat("─", width-2) + "╮")
-	bottom := borderStyle.Render("╰" + strings.Repeat("─", width-2) + "╯")
+	side := borderStyle.Render(vCh)
+	top := borderStyle.Render(tl + strings.Repeat(hCh, width-2) + tr)
+	bottom := borderStyle.Render(bl + strings.Repeat(hCh, width-2) + br)
 	lines := make([]string, 0, len(body)+3)
 	lines = append(lines, top)
 	if title != "" {
-		lines = append(lines, side+" "+viewColumn(titleStyle.Render(viewFit(title, innerW)), innerW)+" "+side)
+		prefix := ""
+		if zoomed {
+			prefix = "◆ "
+		} else if focused {
+			prefix = "▸ "
+		}
+		left := titleStyle.Render(viewFit(prefix+title, innerW))
+		titleRow := left
+		if hintText != "" && innerW >= 24 {
+			right := hintStyle.Render(hintText)
+			if ansi.StringWidth(left)+2+ansi.StringWidth(right) <= innerW {
+				titleRow = viewRightAligned(innerW, left, right)
+			}
+		}
+		lines = append(lines, side+" "+viewColumn(titleRow, innerW)+" "+side)
 	}
 	for _, line := range body {
 		lines = append(lines, side+" "+viewColumn(line, innerW)+" "+side)
 	}
 	lines = append(lines, bottom)
 	return lines
+}
+
+func (m *Model) graphsPanelBox(title string, borderStyle lipgloss.Style, body []string, width int, focused, zoomed bool) []string {
+	titleStyle := m.theme.PanelTitle
+	bStyle := borderStyle
+	hint := ""
+	if zoomed {
+		hint = "[FULLSCREEN · f/Esc back]"
+		if !m.theme.NoColor {
+			titleStyle = m.theme.DialogHead
+		}
+	} else if focused {
+		hint = "[f zoom]"
+		if !m.theme.NoColor {
+			titleStyle = m.theme.DialogHead
+			bStyle = m.theme.DialogHead
+		}
+	}
+	return graphsBoxStyled(title, titleStyle, bStyle, body, width, focused, zoomed, hint, m.theme.Muted)
 }
 
 func graphsZipColumns(left, right []string, leftW, rightW, gap int) []string {
@@ -918,18 +961,22 @@ func (m *Model) graphsRouterCardContent(rtr string, sample roscope.RouterTelemet
 	return lines
 }
 
-func (m *Model) graphsRenderCard(rtr string, width int, boxed bool) []string {
+func (m *Model) graphsRenderCard(rtr string, width int, boxed, focused bool) []string {
 	sample, has := m.graphsLatest(rtr)
 	if boxed {
 		innerW := graphsInnerWidth(width)
 		content := m.graphsRouterCardContent(rtr, sample, has, innerW)
 		rs := m.theme.RouterStyle(rtr)
-		return graphsBox("", rs, rs, content, width)
+		border := rs
+		if focused && !m.theme.NoColor {
+			border = m.theme.DialogHead
+		}
+		return graphsBoxStyled("", rs, border, content, width, focused, false, "", m.theme.Muted)
 	}
 	return m.graphsRouterCardContent(rtr, sample, has, width)
 }
 
-func (m *Model) graphsFleetFlowPanel(width, chartH int) []string {
+func (m *Model) graphsFleetFlowPanel(width, chartH int, focused, zoomed bool) []string {
 	innerW := graphsInnerWidth(width)
 	var rx, tx []float64
 	if m.graphs != nil && m.graphs.store != nil {
@@ -941,7 +988,25 @@ func (m *Model) graphsFleetFlowPanel(width, chartH int) []string {
 	body := graphsWrapSegments([]string{rxLeg, txLeg}, "  ", innerW)
 	chart := RenderDualBrailleFlow(rx, tx, innerW, max(1, chartH), m.theme.Charts.RX, m.theme.Charts.TX, m.theme.Charts.Axis, FormatBitsPerSec)
 	body = append(body, chart...)
-	return graphsBox("Fleet Aggregate Flow (RX/TX)", m.theme.PanelTitle, m.theme.Charts.RX, body, width)
+	if zoomed {
+		routers := m.graphsRouterList()
+		if len(routers) > 0 {
+			body = append(body, "")
+			body = append(body, viewColumn(m.theme.TableHead.Render("Per-Router Traffic Breakdown"), innerW))
+			for _, rtr := range routers {
+				sample, ok := m.graphsLatest(rtr)
+				if !ok {
+					continue
+				}
+				body = append(body, m.graphsInterfaceRow(
+					rtr, fmt.Sprintf("CPU %d%%", sample.CPULoadPct), sample.Reachable,
+					sample.TotalRXBps, sample.TotalTXBps, sample.TotalRXPps, sample.TotalTXPps,
+					0, 0, false, innerW,
+				)...)
+			}
+		}
+	}
+	return m.graphsPanelBox("Fleet Aggregate Flow (RX/TX)", m.theme.Charts.RX, body, width, focused, zoomed)
 }
 
 func (m *Model) graphsLogBadgeParts(series roscope.LogFlowSeries) []string {
@@ -973,13 +1038,37 @@ func (m *Model) graphsLogPanelBody(router string, width, chartH, maxTopics int) 
 	return lines
 }
 
-func (m *Model) graphsFleetLogPanel(width, chartH int) []string {
+func (m *Model) graphsFleetLogPanel(width, chartH int, focused, zoomed bool) []string {
 	innerW := graphsInnerWidth(width)
-	body := m.graphsLogPanelBody("", innerW, max(1, chartH), 0)
-	return graphsBox("Log Activity Flow · Fleet", m.theme.PanelTitle, m.theme.Charts.WG, body, width)
+	maxTopics := 0
+	if zoomed {
+		maxTopics = 15
+	}
+	body := m.graphsLogPanelBody("", innerW, max(1, chartH), maxTopics)
+	if zoomed {
+		series := m.graphsLogSeries("")
+		body = append(body, "")
+		body = append(body, viewColumn(m.theme.TableHead.Render("Per-Router Volume"), innerW))
+		body = append(body, m.graphsRouterVolumeBars(series, innerW)...)
+	}
+	return m.graphsPanelBox("Log Activity Flow · Fleet", m.theme.Charts.WG, body, width, focused, zoomed)
 }
 
 func (m *Model) graphsOverviewContent(w, h int, routers []string) []string {
+	st := m.ensureGraphsState()
+	panelCount := len(routers) + 2
+	selPanel := graphsCycleValue(st.selectedPanel, 0, panelCount)
+	if st.zoomedPanel {
+		chartH := max(6, min(14, h/3))
+		switch selPanel {
+		case len(routers):
+			return m.graphsFleetFlowPanel(w, chartH, true, true)
+		case len(routers) + 1:
+			return m.graphsFleetLogPanel(w, chartH, true, true)
+		}
+		st.zoomedPanel = false
+	}
+
 	online := 0
 	for _, rtr := range routers {
 		if s, ok := m.graphsLatest(rtr); ok && s.Reachable {
@@ -997,10 +1086,10 @@ func (m *Model) graphsOverviewContent(w, h int, routers []string) []string {
 		colW := (w - 2) / 2
 		rightW := w - 2 - colW
 		for i := 0; i < len(routers); i += 2 {
-			left := m.graphsRenderCard(routers[i], colW, true)
+			left := m.graphsRenderCard(routers[i], colW, true, selPanel == i)
 			var right []string
 			if i+1 < len(routers) {
-				right = m.graphsRenderCard(routers[i+1], rightW, true)
+				right = m.graphsRenderCard(routers[i+1], rightW, true, selPanel == i+1)
 			}
 			lines = append(lines, graphsZipColumns(left, right, colW, rightW, 2)...)
 		}
@@ -1009,11 +1098,11 @@ func (m *Model) graphsOverviewContent(w, h int, routers []string) []string {
 			if i > 0 {
 				lines = append(lines, m.theme.Rule.Render(strings.Repeat("─", w)))
 			}
-			lines = append(lines, m.graphsRenderCard(rtr, w, false)...)
+			lines = append(lines, m.graphsRenderCard(rtr, w, false, selPanel == i)...)
 		}
 	} else {
-		for _, rtr := range routers {
-			lines = append(lines, m.graphsRenderCard(rtr, w, true)...)
+		for i, rtr := range routers {
+			lines = append(lines, m.graphsRenderCard(rtr, w, true, selPanel == i)...)
 		}
 	}
 
@@ -1024,16 +1113,18 @@ func (m *Model) graphsOverviewContent(w, h int, routers []string) []string {
 	} else if h < 20 {
 		chartH = 5
 	}
+	flowIdx := len(routers)
+	logIdx := len(routers) + 1
 	if w >= 104 {
 		colW := (w - 2) / 2
 		rightW := w - 2 - colW
-		left := m.graphsFleetFlowPanel(colW, chartH)
-		right := m.graphsFleetLogPanel(rightW, chartH)
+		left := m.graphsFleetFlowPanel(colW, chartH, selPanel == flowIdx, false)
+		right := m.graphsFleetLogPanel(rightW, chartH, selPanel == logIdx, false)
 		lines = append(lines, graphsZipColumns(left, right, colW, rightW, 2)...)
 	} else {
-		lines = append(lines, m.graphsFleetFlowPanel(w, chartH)...)
+		lines = append(lines, m.graphsFleetFlowPanel(w, chartH, selPanel == flowIdx, false)...)
 		lines = append(lines, "")
-		lines = append(lines, m.graphsFleetLogPanel(w, chartH)...)
+		lines = append(lines, m.graphsFleetLogPanel(w, chartH, selPanel == logIdx, false)...)
 	}
 	return lines
 }
@@ -1042,7 +1133,12 @@ func (m *Model) graphsOverviewContent(w, h int, routers []string) []string {
 // Mode B: single-router drilldown panels
 // ---------------------------------------------------------------------------
 
+const graphsDrilldownPanelCount = 4
+
 func (m *Model) graphsDrilldownContent(w, h int, router string) []string {
+	st := m.ensureGraphsState()
+	selPanel := graphsCycleValue(st.selectedPanel, 0, graphsDrilldownPanelCount)
+
 	var lines []string
 	sample, has := m.graphsLatest(router)
 	if !has {
@@ -1059,15 +1155,36 @@ func (m *Model) graphsDrilldownContent(w, h int, router string) []string {
 			lines = append(lines, style.Render(viewColumn(ln, w)))
 		}
 	}
+
+	if st.zoomedPanel {
+		avail := max(8, h-len(lines))
+		chartH := max(6, min(12, avail/3))
+		switch selPanel {
+		case 0:
+			// Fullscreen traffic panel shows a taller Braille chart + viewport-sized
+			// sliding interface list so ↑/↓ keeps the selected interface visible even
+			// on routers with 30+ interfaces.
+			maxIfaceRows := max(8, avail-chartH-6)
+			lines = append(lines, m.graphsTrafficPanel(router, w, chartH, maxIfaceRows, true, true)...)
+		case 1:
+			lines = append(lines, m.graphsSystemPanel(router, w, max(6, min(10, avail/4)), true, true)...)
+		case 2:
+			lines = append(lines, m.graphsConnectionsPanel(router, w, true, true)...)
+		case 3:
+			lines = append(lines, m.graphsLogPanel(router, w, chartH, 20, true, true)...)
+		}
+		return lines
+	}
+
 	grid := w >= 104 && h >= 20
 	if grid {
 		colW := (w - 2) / 2
 		rightW := w - 2 - colW
 		maxIfaceRows := max(6, min(12, h-24))
-		p1 := m.graphsTrafficPanel(router, colW, 5, maxIfaceRows)
-		p2 := m.graphsSystemPanel(router, rightW)
-		p3 := m.graphsConnectionsPanel(router, rightW)
-		p4 := m.graphsLogPanel(router, colW, 5, 5)
+		p1 := m.graphsTrafficPanel(router, colW, 5, maxIfaceRows, selPanel == 0, false)
+		p2 := m.graphsSystemPanel(router, rightW, 5, selPanel == 1, false)
+		p3 := m.graphsConnectionsPanel(router, rightW, selPanel == 2, false)
+		p4 := m.graphsLogPanel(router, colW, 5, 5, selPanel == 3, false)
 		// Flow lower panels into the shorter column (masonry) so a router with
 		// many interfaces never pushes Connections, Wi-Fi & WireGuard off-screen
 		// while leaving blank space under CPU & System Health.
@@ -1080,16 +1197,16 @@ func (m *Model) graphsDrilldownContent(w, h int, router string) []string {
 				leftCol = append(leftCol, "")
 				leftCol = append(leftCol, p4...)
 			} else {
-				p4Right := m.graphsLogPanel(router, rightW, 5, 5)
+				p4Right := m.graphsLogPanel(router, rightW, 5, 5, selPanel == 3, false)
 				rightCol = append(rightCol, "")
 				rightCol = append(rightCol, p4Right...)
 			}
 		} else {
-			p3Left := m.graphsConnectionsPanel(router, colW)
+			p3Left := m.graphsConnectionsPanel(router, colW, selPanel == 2, false)
 			leftCol = append(leftCol, "")
 			leftCol = append(leftCol, p3Left...)
 			if len(rightCol) <= len(leftCol) {
-				p4Right := m.graphsLogPanel(router, rightW, 5, 5)
+				p4Right := m.graphsLogPanel(router, rightW, 5, 5, selPanel == 3, false)
 				rightCol = append(rightCol, "")
 				rightCol = append(rightCol, p4Right...)
 			} else {
@@ -1099,18 +1216,18 @@ func (m *Model) graphsDrilldownContent(w, h int, router string) []string {
 		}
 		lines = append(lines, graphsZipColumns(leftCol, rightCol, colW, rightW, 2)...)
 	} else {
-		lines = append(lines, m.graphsTrafficPanel(router, w, 4, 8)...)
+		lines = append(lines, m.graphsTrafficPanel(router, w, 4, 8, selPanel == 0, false)...)
 		lines = append(lines, "")
-		lines = append(lines, m.graphsSystemPanel(router, w)...)
+		lines = append(lines, m.graphsSystemPanel(router, w, 5, selPanel == 1, false)...)
 		lines = append(lines, "")
-		lines = append(lines, m.graphsConnectionsPanel(router, w)...)
+		lines = append(lines, m.graphsConnectionsPanel(router, w, selPanel == 2, false)...)
 		lines = append(lines, "")
-		lines = append(lines, m.graphsLogPanel(router, w, 5, 5)...)
+		lines = append(lines, m.graphsLogPanel(router, w, 5, 5, selPanel == 3, false)...)
 	}
 	return lines
 }
 
-func (m *Model) graphsTrafficPanel(router string, width, chartH, maxIfaceRows int) []string {
+func (m *Model) graphsTrafficPanel(router string, width, chartH, maxIfaceRows int, focused, zoomed bool) []string {
 	innerW := graphsInnerWidth(width)
 	st := m.ensureGraphsState()
 	sample, has := m.graphsLatest(router)
@@ -1194,7 +1311,7 @@ func (m *Model) graphsTrafficPanel(router string, width, chartH, maxIfaceRows in
 	if sel > 0 && ifaceName != "" {
 		title = "Interface Traffic Flow · " + roscope.SanitizeDisplay(ifaceName)
 	}
-	return graphsBox(title, m.theme.PanelTitle, m.theme.Charts.RX, body, width)
+	return m.graphsPanelBox(title, m.theme.Charts.RX, body, width, focused, zoomed)
 }
 
 func (m *Model) graphsInterfaceRow(name, typ string, running bool, rx, tx, rxp, txp float64, errs, drops uint64, selected bool, width int) []string {
@@ -1439,7 +1556,7 @@ func (m *Model) graphsSystemStrip(sample roscope.RouterTelemetrySample, width in
 	return graphsWrapSegments(segs, " · ", width)
 }
 
-func (m *Model) graphsSystemPanel(router string, width int) []string {
+func (m *Model) graphsSystemPanel(router string, width, chartH int, focused, zoomed bool) []string {
 	innerW := graphsInnerWidth(width)
 	st := m.ensureGraphsState()
 	sample, has := m.graphsLatest(router)
@@ -1447,7 +1564,7 @@ func (m *Model) graphsSystemPanel(router string, width int) []string {
 	if st.store != nil {
 		cpuSeries = st.store.CPUSeries(router, st.window)
 	}
-	chart := RenderBrailleChart(cpuSeries, innerW, 5, 100, func(v float64) lipgloss.Style {
+	chart := RenderBrailleChart(cpuSeries, innerW, max(4, chartH), 100, func(v float64) lipgloss.Style {
 		return m.theme.CPUStyle(v)
 	}, m.theme.Charts.Axis, func(v float64) string {
 		return fmt.Sprintf("%.0f%%", v)
@@ -1459,6 +1576,16 @@ func (m *Model) graphsSystemPanel(router string, width int) []string {
 		body = append(body, m.theme.Muted.Render(viewColumn("Per-core CPU —", innerW)))
 	}
 	body = append(body, m.graphsRAMRow(sample, innerW))
+	if zoomed && st.store != nil {
+		memSeries := st.store.MemSeries(router, st.window)
+		body = append(body, viewColumn(m.theme.TableHead.Render("Memory Utilization History"), innerW))
+		memChart := RenderBrailleChart(memSeries, innerW, max(4, min(7, chartH)), 100, func(float64) lipgloss.Style {
+			return m.theme.Charts.Mem
+		}, m.theme.Charts.Axis, func(v float64) string {
+			return fmt.Sprintf("%.0f%%", v)
+		})
+		body = append(body, memChart...)
+	}
 	diskPct := graphsDiskUsedPct(sample)
 	diskRight := "—"
 	if sample.DiskTotal > 0 {
@@ -1467,8 +1594,12 @@ func (m *Model) graphsSystemPanel(router string, width int) []string {
 		diskRight = fmt.Sprintf("%.0f%%", diskPct)
 	}
 	body = append(body, m.graphsGaugeRow("Disk ", m.theme.Charts.WG, m.theme.Charts.WG, diskPct, diskRight, innerW))
+	if zoomed && has && (sample.CPUCount > 0 || sample.CPUFreqMHz > 0) {
+		hw := fmt.Sprintf("CPUs %d · Freq %d MHz · Load %d%%", sample.CPUCount, sample.CPUFreqMHz, sample.CPULoadPct)
+		body = append(body, m.theme.Muted.Render(viewColumn(hw, innerW)))
+	}
 	body = append(body, m.graphsSystemStrip(sample, innerW)...)
-	return graphsBox("CPU & System Health", m.theme.PanelTitle, m.theme.Charts.CPUOk, body, width)
+	return m.graphsPanelBox("CPU & System Health", m.theme.Charts.CPUOk, body, width, focused, zoomed)
 }
 
 func (m *Model) graphsPrefixedSpark(label string, values []float64, width int, colorFn func(float64) lipgloss.Style) string {
@@ -1482,7 +1613,7 @@ func (m *Model) graphsPrefixedSpark(label string, values []float64, width int, c
 	return viewColumn(m.theme.Muted.Render(label)+RenderSparkline(values, width-labelW, 0, colorFn), width)
 }
 
-func (m *Model) graphsConnectionsPanel(router string, width int) []string {
+func (m *Model) graphsConnectionsPanel(router string, width int, focused, zoomed bool) []string {
 	innerW := graphsInnerWidth(width)
 	st := m.ensureGraphsState()
 	sample, has := m.graphsLatest(router)
@@ -1511,11 +1642,24 @@ func (m *Model) graphsConnectionsPanel(router string, width int) []string {
 		} else {
 			body = append(body, viewColumn(prefix, innerW))
 		}
-		body = append(body, m.graphsPrefixedSpark("trend ", ctSeries, innerW, func(float64) lipgloss.Style {
-			return m.theme.Charts.Flows
-		}))
+		if zoomed {
+			ctChart := RenderBrailleChart(ctSeries, innerW, 5, 0, func(float64) lipgloss.Style {
+				return m.theme.Charts.Flows
+			}, m.theme.Charts.Axis, func(v float64) string {
+				return fmt.Sprintf("%.0f", v)
+			})
+			body = append(body, ctChart...)
+		} else {
+			body = append(body, m.graphsPrefixedSpark("trend ", ctSeries, innerW, func(float64) lipgloss.Style {
+				return m.theme.Charts.Flows
+			}))
+		}
 	} else {
 		body = append(body, m.theme.Muted.Render(viewColumn("Flows — unavailable", innerW)))
+	}
+
+	if zoomed {
+		body = append(body, "")
 	}
 
 	// Wi-Fi clients and signal.
@@ -1533,24 +1677,54 @@ func (m *Model) graphsConnectionsPanel(router string, width int) []string {
 			segs = append(segs, m.theme.Muted.Render("worst ")+m.theme.RSSIStyle(*sample.WiFiMinSignalDBm).Render(fmt.Sprintf("%ddBm", *sample.WiFiMinSignalDBm)))
 		}
 		body = append(body, graphsWrapSegments(segs, "  ", innerW)...)
-		body = append(body, m.graphsPrefixedSpark("clients ", wifiSeries, innerW, func(float64) lipgloss.Style {
-			return m.theme.Charts.WiFi
-		}))
+		if zoomed {
+			wifiChart := RenderBrailleChart(wifiSeries, innerW, 4, 0, func(float64) lipgloss.Style {
+				return m.theme.Charts.WiFi
+			}, m.theme.Charts.Axis, func(v float64) string {
+				return fmt.Sprintf("%.0f", v)
+			})
+			body = append(body, wifiChart...)
+		} else {
+			body = append(body, m.graphsPrefixedSpark("clients ", wifiSeries, innerW, func(float64) lipgloss.Style {
+				return m.theme.Charts.WiFi
+			}))
+		}
 		if len(sample.WiFiByInterface) > 0 {
 			radios := graphsSortedCounts(sample.WiFiByInterface)
-			var radioSegs []string
-			for _, rc := range radios {
-				if strings.TrimSpace(rc.Name) == "" {
-					continue
+			if zoomed {
+				maxRadio := 1
+				for _, rc := range radios {
+					if rc.Count > maxRadio {
+						maxRadio = rc.Count
+					}
 				}
-				radioSegs = append(radioSegs, m.theme.Charts.WiFi.Render(fmt.Sprintf("%s %d", roscope.SanitizeDisplay(rc.Name), rc.Count)))
-			}
-			if len(radioSegs) > 0 {
-				body = append(body, graphsWrapSegments(radioSegs, " · ", innerW)...)
+				for _, rc := range radios {
+					if strings.TrimSpace(rc.Name) == "" {
+						continue
+					}
+					pct := float64(rc.Count) / float64(maxRadio) * 100
+					label := fmt.Sprintf("%-18s ", viewFit(roscope.SanitizeDisplay(rc.Name), 18))
+					body = append(body, m.graphsGaugeRow(label, m.theme.Charts.WiFi, m.theme.Charts.WiFi, pct, fmt.Sprintf("%d clients", rc.Count), innerW))
+				}
+			} else {
+				var radioSegs []string
+				for _, rc := range radios {
+					if strings.TrimSpace(rc.Name) == "" {
+						continue
+					}
+					radioSegs = append(radioSegs, m.theme.Charts.WiFi.Render(fmt.Sprintf("%s %d", roscope.SanitizeDisplay(rc.Name), rc.Count)))
+				}
+				if len(radioSegs) > 0 {
+					body = append(body, graphsWrapSegments(radioSegs, " · ", innerW)...)
+				}
 			}
 		}
 	} else {
 		body = append(body, m.theme.Muted.Render(viewColumn("WiFi — unavailable", innerW)))
+	}
+
+	if zoomed {
+		body = append(body, "")
 	}
 
 	// WireGuard peers and tunnel flow.
@@ -1570,30 +1744,62 @@ func (m *Model) graphsConnectionsPanel(router string, width int) []string {
 			m.theme.Charts.WG.Render("↑ " + FormatBitsPerSec(sample.WGTXBps)),
 		}
 		body = append(body, graphsWrapSegments(segs, "  ", innerW)...)
-		n := max(len(wgRx), len(wgTx))
-		combined := make([]float64, n)
-		for i := 0; i < n; i++ {
-			if i < len(wgRx) {
-				combined[i] += wgRx[i]
+		if zoomed {
+			wgChart := RenderDualBrailleFlow(wgRx, wgTx, innerW, 5, m.theme.Charts.RX, m.theme.Charts.TX, m.theme.Charts.Axis, FormatBitsPerSec)
+			body = append(body, wgChart...)
+			if len(sample.WGPeers) > 0 {
+				body = append(body, viewColumn(m.theme.TableHead.Render("WireGuard Peers"), innerW))
+				for _, peer := range sample.WGPeers {
+					dot := m.theme.StatusDotWarn.Render("◌")
+					hs := "no handshake"
+					if peer.HasHandshake {
+						if peer.LastHandshake <= 3*time.Minute {
+							dot = m.theme.StatusDotOK.Render("●")
+						}
+						hs = peer.LastHandshake.Round(time.Second).String() + " ago"
+					}
+					pName := strings.TrimSpace(roscope.SanitizeDisplay(peer.Name))
+					if pName == "" {
+						pName = "(unnamed peer)"
+					}
+					pIface := roscope.SanitizeDisplay(peer.Interface)
+					row := fmt.Sprintf("  %s %-18s %-12s %-14s ↓ %s  ↑ %s",
+						dot,
+						viewFit(pName, 18),
+						viewFit(pIface, 12),
+						hs,
+						FormatBytesHuman(peer.RXBytes),
+						FormatBytesHuman(peer.TXBytes),
+					)
+					body = append(body, viewColumn(viewFit(row, innerW), innerW))
+				}
 			}
-			if i < len(wgTx) {
-				combined[i] += wgTx[i]
+		} else {
+			n := max(len(wgRx), len(wgTx))
+			combined := make([]float64, n)
+			for i := 0; i < n; i++ {
+				if i < len(wgRx) {
+					combined[i] += wgRx[i]
+				}
+				if i < len(wgTx) {
+					combined[i] += wgTx[i]
+				}
 			}
+			body = append(body, m.graphsPrefixedSpark("tunnel ", combined, innerW, func(float64) lipgloss.Style {
+				return m.theme.Charts.WG
+			}))
 		}
-		body = append(body, m.graphsPrefixedSpark("tunnel ", combined, innerW, func(float64) lipgloss.Style {
-			return m.theme.Charts.WG
-		}))
 	} else {
 		body = append(body, m.theme.Muted.Render(viewColumn("WG — unavailable", innerW)))
 	}
-	return graphsBox("Connections, Wi-Fi & WireGuard", m.theme.PanelTitle, m.theme.Charts.Flows, body, width)
+	return m.graphsPanelBox("Connections, Wi-Fi & WireGuard", m.theme.Charts.Flows, body, width, focused, zoomed)
 }
 
-func (m *Model) graphsLogPanel(router string, width, chartH, maxTopics int) []string {
+func (m *Model) graphsLogPanel(router string, width, chartH, maxTopics int, focused, zoomed bool) []string {
 	innerW := graphsInnerWidth(width)
 	body := m.graphsLogPanelBody(router, innerW, chartH, maxTopics)
 	title := "Log Activity Flow · " + roscope.SanitizeDisplay(router)
-	return graphsBox(title, m.theme.PanelTitle, m.theme.Charts.WG, body, width)
+	return m.graphsPanelBox(title, m.theme.Charts.WG, body, width, focused, zoomed)
 }
 
 // ---------------------------------------------------------------------------
@@ -1792,6 +1998,8 @@ func (m *Model) graphsSelectRouter(delta int) {
 	next := graphsCycleValue(cur, delta, count)
 	st.selectedRouter = next
 	st.selectedIface = 0
+	st.selectedPanel = 0
+	st.zoomedPanel = false
 	st.scroll = 0
 	st.drilldown = next > 0
 }
@@ -1802,16 +2010,95 @@ func (m *Model) graphsToggleDrilldown() {
 		st.selectedRouter = 0
 		st.drilldown = false
 		st.selectedIface = 0
+		st.selectedPanel = 0
+		st.zoomedPanel = false
 		st.scroll = 0
 		return
 	}
-	if len(m.graphsRouterList()) == 0 {
+	routers := m.graphsRouterList()
+	if len(routers) == 0 {
 		return
 	}
-	st.selectedRouter = 1
+	sel := graphsCycleValue(st.selectedPanel, 0, len(routers)+2)
+	if sel >= len(routers) {
+		// Focused on a Fleet panel in Overview: Enter zooms that panel fullscreen.
+		st.zoomedPanel = !st.zoomedPanel
+		st.scroll = 0
+		return
+	}
+	st.selectedRouter = sel + 1
 	st.drilldown = true
 	st.selectedIface = 0
+	st.selectedPanel = 0
+	st.zoomedPanel = false
 	st.scroll = 0
+}
+
+func (m *Model) graphsSelectPanel(delta int) {
+	st := m.ensureGraphsState()
+	routers := m.graphsRouterList()
+	if len(routers) == 0 {
+		return
+	}
+	if _, _, drill := m.graphsEffectiveRouter(routers); drill {
+		st.selectedPanel = graphsCycleValue(st.selectedPanel, delta, graphsDrilldownPanelCount)
+		st.scroll = 0
+		return
+	}
+	panelCount := len(routers) + 2
+	if st.zoomedPanel {
+		// When zoomed on a Fleet panel in Overview, cycle between the two Fleet panels.
+		if st.selectedPanel == len(routers) {
+			st.selectedPanel = len(routers) + 1
+		} else {
+			st.selectedPanel = len(routers)
+		}
+		st.scroll = 0
+		return
+	}
+	st.selectedPanel = graphsCycleValue(st.selectedPanel, delta, panelCount)
+	st.scroll = 0
+}
+
+func (m *Model) graphsToggleZoom() {
+	st := m.ensureGraphsState()
+	routers := m.graphsRouterList()
+	if len(routers) == 0 {
+		return
+	}
+	if st.zoomedPanel {
+		st.zoomedPanel = false
+		st.scroll = 0
+		return
+	}
+	if _, _, drill := m.graphsEffectiveRouter(routers); drill {
+		st.selectedPanel = graphsCycleValue(st.selectedPanel, 0, graphsDrilldownPanelCount)
+		st.zoomedPanel = true
+		st.scroll = 0
+		return
+	}
+	sel := graphsCycleValue(st.selectedPanel, 0, len(routers)+2)
+	if sel < len(routers) {
+		// Zooming a router card from Overview opens that router's full dashboard.
+		st.selectedRouter = sel + 1
+		st.drilldown = true
+		st.selectedIface = 0
+		st.selectedPanel = 0
+		st.zoomedPanel = false
+		st.scroll = 0
+		return
+	}
+	st.selectedPanel = sel
+	st.zoomedPanel = true
+	st.scroll = 0
+}
+
+func (m *Model) graphsExitZoom() {
+	st := m.ensureGraphsState()
+	if st.zoomedPanel {
+		st.zoomedPanel = false
+		st.scroll = 0
+	}
 }
 
 func (m *Model) graphsMoveInterface(delta int) {
@@ -1821,6 +2108,10 @@ func (m *Model) graphsMoveInterface(delta int) {
 	st := m.ensureGraphsState()
 	routers := m.graphsRouterList()
 	if _, router, ok := m.graphsEffectiveRouter(routers); ok {
+		if st.zoomedPanel && graphsCycleValue(st.selectedPanel, 0, graphsDrilldownPanelCount) != 0 {
+			st.scroll = max(0, st.scroll+delta)
+			return
+		}
 		n := 0
 		if sample, has := m.graphsLatest(router); has {
 			n = len(sample.InterfaceRates)
@@ -1918,9 +2209,12 @@ func (m *Model) graphsActions() []Action {
 	}
 	upLabel := "Scroll graphs up"
 	downLabel := "Scroll graphs down"
-	if inDrill {
+	if inDrill && !(m.graphs != nil && m.graphs.zoomedPanel && graphsCycleValue(m.graphs.selectedPanel, 0, graphsDrilldownPanelCount) != 0) {
 		upLabel = "Previous interface / Aggregate"
 		downLabel = "Next interface / Aggregate"
+	} else if m.graphs != nil && m.graphs.zoomedPanel {
+		upLabel = "Scroll panel up"
+		downLabel = "Scroll panel down"
 	}
 	pauseLabel := "Pause graph updates"
 	if m.graphs != nil && m.graphs.paused {
@@ -1938,6 +2232,37 @@ func (m *Model) graphsActions() []Action {
 			Label: "Next router / All Routers", Aliases: []string{"next router", "router forward", "]"},
 			Shortcuts: []string{"right", "]"}, DisplayKeys: "→ / ]",
 			Run: func(m *Model) tea.Cmd { m.graphsSelectRouter(1); return nil },
+		},
+		{
+			ID: "graphs.next-panel", Group: "Graphs", GroupOrder: 1,
+			Label: "Select next panel", Aliases: []string{"next panel", "focus panel", "panel", "p"},
+			Shortcuts: []string{"p"}, DisplayKeys: "p",
+			Run: func(m *Model) tea.Cmd { m.graphsSelectPanel(1); return nil },
+		},
+		{
+			ID: "graphs.prev-panel", Group: "Graphs", GroupOrder: 1,
+			Label: "Select previous panel", Aliases: []string{"previous panel", "prev panel", "P"},
+			Shortcuts: []string{"P"}, DisplayKeys: "P",
+			Run: func(m *Model) tea.Cmd { m.graphsSelectPanel(-1); return nil },
+		},
+		{
+			ID: "graphs.zoom", Group: "Graphs", GroupOrder: 1,
+			Label: func() string {
+				if m.graphs != nil && m.graphs.zoomedPanel {
+					return "Exit panel fullscreen"
+				}
+				return "Fullscreen selected panel"
+			}(),
+			Aliases:   []string{"fullscreen", "zoom", "expand panel", "maximize", "f", "z"},
+			Shortcuts: []string{"f", "z"}, DisplayKeys: "f / z",
+			Run: func(m *Model) tea.Cmd { m.graphsToggleZoom(); return nil },
+		},
+		{
+			ID: "graphs.exit-zoom", Group: "Graphs", GroupOrder: 1,
+			Label: "Exit panel fullscreen", Aliases: []string{"unzoom", "back", "esc"},
+			Shortcuts: []string{"esc"}, DisplayKeys: "Esc",
+			When: func(m *Model) bool { return m.graphs != nil && m.graphs.zoomedPanel },
+			Run:  func(m *Model) tea.Cmd { m.graphsExitZoom(); return nil },
 		},
 		{
 			ID: "graphs.drilldown", Group: "Graphs", GroupOrder: 1,

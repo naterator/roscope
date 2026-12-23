@@ -1145,3 +1145,172 @@ func TestGraphsManyInterfacesMasonryFlowAndScrollableWindow(t *testing.T) {
 		t.Fatalf("expected 'K' to scroll graphs page back to 0, got scroll=%d", m.graphs.scroll)
 	}
 }
+
+func TestGraphsPanelFocusAndFullscreenDrilldown(t *testing.T) {
+	m := graphsTestModel(t, false)
+	graphsTestSeedModel(m)
+	m.goToTab(tabGraphs)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m.graphsSelectRouter(1) // edge-a drilldown
+
+	// Panel 0 (Interface Traffic Flow) is focused by default with double border and [f zoom].
+	base := graphsTestBody(t, m, 116, 35)
+	if !strings.Contains(base, "╔") || !strings.Contains(base, "▸ Interface Traffic Flow") || !strings.Contains(base, "[f zoom]") {
+		t.Fatalf("expected Panel 0 focus chrome in drilldown:\n%s", base)
+	}
+
+	// 'p' cycles through panels 0 -> 1 -> 2 -> 3 -> 0; 'P' cycles backward.
+	m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	if m.graphs.selectedPanel != 1 || m.graphs.zoomedPanel {
+		t.Fatalf("after p: panel=%d zoomed=%v, want 1/false", m.graphs.selectedPanel, m.graphs.zoomedPanel)
+	}
+	if body := graphsTestBody(t, m, 116, 35); !strings.Contains(body, "▸ CPU & System Health") {
+		t.Errorf("expected CPU & System Health focused:\n%s", body)
+	}
+	m.Update(tea.KeyPressMsg{Code: 'P', Text: "P"})
+	if m.graphs.selectedPanel != 0 {
+		t.Fatalf("after P: panel=%d, want 0", m.graphs.selectedPanel)
+	}
+
+	// Zoom Panel 0 (Interface Traffic Flow) via 'f'.
+	m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+	if !m.graphs.zoomedPanel || m.graphs.selectedPanel != 0 {
+		t.Fatalf("after f: panel=%d zoomed=%v, want 0/true", m.graphs.selectedPanel, m.graphs.zoomedPanel)
+	}
+	p0 := graphsTestBody(t, m, 116, 35)
+	for _, want := range []string{"◆ Interface Traffic Flow", "[FULLSCREEN · f/Esc back]", "Top Interfaces", "ether1"} {
+		if !strings.Contains(p0, want) {
+			t.Errorf("zoomed Panel 0 missing %q:\n%s", want, p0)
+		}
+	}
+	if strings.Contains(p0, "CPU & System Health") {
+		t.Errorf("zoomed Panel 0 should not render sibling CPU panel:\n%s", p0)
+	}
+	// While zoomed on Panel 0, down arrow selects interfaces.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if m.graphs.selectedIface != 1 {
+		t.Errorf("down arrow on zoomed Traffic panel should select interface 1, got %d", m.graphs.selectedIface)
+	}
+
+	// Pressing 'p' while zoomed moves directly to zoomed Panel 1 (CPU & System Health).
+	m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	if !m.graphs.zoomedPanel || m.graphs.selectedPanel != 1 {
+		t.Fatalf("p while zoomed: panel=%d zoomed=%v, want 1/true", m.graphs.selectedPanel, m.graphs.zoomedPanel)
+	}
+	p1 := graphsTestBody(t, m, 116, 35)
+	for _, want := range []string{"◆ CPU & System Health", "Memory Utilization History", "CPUs 4 · Freq 1400 MHz", "RAM", "Disk"} {
+		if !strings.Contains(p1, want) {
+			t.Errorf("zoomed Panel 1 missing %q:\n%s", want, p1)
+		}
+	}
+	// On non-traffic zoomed panels, down arrow scrolls instead of changing selectedIface.
+	prevIface := m.graphs.selectedIface
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if m.graphs.selectedIface != prevIface || m.graphs.scroll != 1 {
+		t.Errorf("down arrow on zoomed CPU panel: iface=%d (want %d) scroll=%d (want 1)", m.graphs.selectedIface, prevIface, m.graphs.scroll)
+	}
+
+	// Panel 2 (Connections, Wi-Fi & WireGuard): full WireGuard peer table + per-radio gauges.
+	m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	if m.graphs.selectedPanel != 2 {
+		t.Fatalf("expected panel 2, got %d", m.graphs.selectedPanel)
+	}
+	p2 := graphsTestScrollCollect(t, m, 116, 35)
+	for _, want := range []string{"◆ Connections, Wi-Fi & WireGuard", "WireGuard Peers", "laptop", "phone", "wlan1", "wlan2"} {
+		if !strings.Contains(p2, want) {
+			t.Errorf("zoomed Panel 2 missing %q:\n%s", want, p2)
+		}
+	}
+
+	// Panel 3 (Log Activity Flow): fullscreen Braille chart + topics.
+	m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	if m.graphs.selectedPanel != 3 {
+		t.Fatalf("expected panel 3, got %d", m.graphs.selectedPanel)
+	}
+	p3 := graphsTestBody(t, m, 116, 35)
+	for _, want := range []string{"◆ Log Activity Flow · edge-a", "Top Topics", "firewall"} {
+		if !strings.Contains(p3, want) {
+			t.Errorf("zoomed Panel 3 missing %q:\n%s", want, p3)
+		}
+	}
+
+	// Esc exits fullscreen cleanly while staying on the same router.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.graphs.zoomedPanel || !m.graphs.drilldown || m.graphs.selectedRouter != 1 {
+		t.Fatalf("after Esc: zoomed=%v drill=%v router=%d", m.graphs.zoomedPanel, m.graphs.drilldown, m.graphs.selectedRouter)
+	}
+
+	// 'z' also toggles fullscreen on and off.
+	m.Update(tea.KeyPressMsg{Code: 'z', Text: "z"})
+	if !m.graphs.zoomedPanel {
+		t.Fatal("expected 'z' to toggle fullscreen on")
+	}
+	m.Update(tea.KeyPressMsg{Code: 'z', Text: "z"})
+	if m.graphs.zoomedPanel {
+		t.Fatal("expected second 'z' to toggle fullscreen off")
+	}
+
+	// Verify exact geometry for every zoomed panel across sizes and color modes.
+	sizes := []struct{ w, h int }{{40, 12}, {80, 24}, {120, 40}}
+	for _, noColor := range []bool{false, true} {
+		for panel := 0; panel < graphsDrilldownPanelCount; panel++ {
+			for _, sz := range sizes {
+				gm := graphsTestModel(t, noColor)
+				graphsTestSeedModel(gm)
+				gm.graphsSelectRouter(1)
+				gm.graphs.selectedPanel = panel
+				gm.graphs.zoomedPanel = true
+				rows := gm.renderGraphsBody(sz.w, sz.h)
+				label := fmt.Sprintf("noColor=%v/panel=%d/%dx%d", noColor, panel, sz.w, sz.h)
+				graphsTestAssertGeometry(t, label, rows, sz.w, sz.h, noColor)
+			}
+		}
+	}
+}
+
+func TestGraphsOverviewPanelFocusAndFullscreen(t *testing.T) {
+	m := graphsTestModel(t, false)
+	graphsTestSeedModel(m)
+	m.goToTab(tabGraphs)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+
+	// Overview has 3 router cards (0..2) + Fleet Aggregate Flow (3) + Log Activity Flow (4).
+	m.graphsSelectPanel(3)
+	if m.graphs.selectedPanel != 3 {
+		t.Fatalf("selectedPanel=%d, want 3 (Fleet Aggregate Flow)", m.graphs.selectedPanel)
+	}
+	m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+	if !m.graphs.zoomedPanel {
+		t.Fatal("expected Fleet Aggregate Flow panel to zoom fullscreen")
+	}
+	fleetFlow := graphsTestBody(t, m, 116, 35)
+	for _, want := range []string{"◆ Fleet Aggregate Flow (RX/TX)", "Per-Router Traffic Breakdown", "edge-a", "edge-b"} {
+		if !strings.Contains(fleetFlow, want) {
+			t.Errorf("zoomed Fleet Aggregate Flow missing %q:\n%s", want, fleetFlow)
+		}
+	}
+
+	// 'p' switches directly to zoomed Fleet Log Activity panel.
+	m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+	if !m.graphs.zoomedPanel || m.graphs.selectedPanel != 4 {
+		t.Fatalf("after p in overview zoom: zoomed=%v panel=%d, want true/4", m.graphs.zoomedPanel, m.graphs.selectedPanel)
+	}
+	fleetLog := graphsTestScrollCollect(t, m, 116, 35)
+	for _, want := range []string{"◆ Log Activity Flow · Fleet", "Top Topics", "Per-Router Volume"} {
+		if !strings.Contains(fleetLog, want) {
+			t.Errorf("zoomed Fleet Log Activity missing %q:\n%s", want, fleetLog)
+		}
+	}
+
+	// Esc exits fullscreen, then selecting router card #1 (edge-b) and pressing 'f' drills into edge-b.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.graphs.zoomedPanel {
+		t.Fatal("expected Esc to exit overview fullscreen")
+	}
+	m.graphs.selectedPanel = 1 // edge-b card
+	m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+	if !m.graphs.drilldown || m.graphs.selectedRouter != 2 || m.graphs.zoomedPanel {
+		t.Fatalf("zooming router card 1 should drill into edge-b: drill=%v router=%d zoomed=%v",
+			m.graphs.drilldown, m.graphs.selectedRouter, m.graphs.zoomedPanel)
+	}
+}

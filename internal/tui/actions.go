@@ -201,8 +201,9 @@ func (m *Model) listActions() []Action {
 			Aliases:   []string{"all", "interesting", "expand", "collapse", "a"},
 			Shortcuts: []string{"a"}, DisplayKeys: "a",
 			Run: func(m *Model) tea.Cmd {
+				wasFollowing := m.isFollowing()
 				m.filter.IncludeAll = !m.filter.IncludeAll
-				m.recomputeRows(false)
+				m.recomputeRows(wasFollowing)
 				return nil
 			},
 		},

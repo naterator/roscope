@@ -1037,6 +1037,7 @@ func (m *Model) clampCursor() {
 	}
 	if m.wrapLines {
 		m.hScroll = 0
+		eventW := m.tableEventWidth()
 		if m.scroll >= len(m.rows) {
 			m.scroll = len(m.rows) - 1
 		}
@@ -1046,7 +1047,6 @@ func (m *Model) clampCursor() {
 		if m.cursor < m.scroll {
 			m.scroll = m.cursor
 		} else {
-			eventW := m.tableEventWidth()
 			used := 0
 			for r := m.scroll; r <= m.cursor; r++ {
 				used += m.rowDisplayHeight(r, eventW)
@@ -1055,6 +1055,21 @@ func (m *Model) clampCursor() {
 				used -= m.rowDisplayHeight(m.scroll, eventW)
 				m.scroll++
 			}
+		}
+		// Backfill scroll upward whenever the viewport has spare room below the
+		// last row (e.g. after toggling All -> Interesting, applying filters, or
+		// resizing taller) while keeping the selected cursor visible.
+		used := 0
+		for r := m.scroll; r < len(m.rows) && used < bodyH; r++ {
+			used += m.rowDisplayHeight(r, eventW)
+		}
+		for m.scroll > 0 && used < bodyH {
+			prevH := m.rowDisplayHeight(m.scroll-1, eventW)
+			if used+prevH > bodyH {
+				break
+			}
+			m.scroll--
+			used += prevH
 		}
 		return
 	}

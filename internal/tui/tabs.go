@@ -38,6 +38,8 @@ type graphsState struct {
 	logFlow           *roscope.LogFlowAggregator
 	selectedRouter    int           // 0 = All Routers, 1..N = router index
 	selectedIface     int           // 0 = Aggregate, 1..N = interface index
+	selectedPanel     int           // focused panel index within Overview or Drilldown
+	zoomedPanel       bool          // true when focused panel is fullscreened
 	drilldown         bool          // true when viewing single-router 2x2 drilldown
 	window            time.Duration // 1m, 5m, 15m (default 5m)
 	pollInterval      time.Duration // 1s, 2s, 5s, 10s

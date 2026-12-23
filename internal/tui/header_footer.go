@@ -290,7 +290,10 @@ func (m *Model) hfFooterKeyPairs() []string {
 	case tabSettings:
 		return []string{"↑/↓", "move", "enter", "change", "^R", "reset", "tab", "tabs", "^P", "commands", "q", "quit"}
 	case tabGraphs:
-		return []string{"←/→", "router", "↑/↓", "iface/scroll", "J/K", "page", "enter", "drill", "t", "window", "m", "rate", "space", "pause", "r", "poll", "q", "quit"}
+		if m.graphs != nil && m.graphs.zoomedPanel {
+			return []string{"f/esc", "back", "p", "panel", "←/→", "router", "↑/↓", "iface/scroll", "t", "window", "m", "rate", "space", "pause", "r", "poll", "q", "quit"}
+		}
+		return []string{"←/→", "router", "p", "panel", "f", "zoom", "↑/↓", "iface/scroll", "enter", "drill", "t", "window", "m", "rate", "space", "pause", "r", "poll", "q", "quit"}
 	case tabSources:
 		return []string{"↑/↓", "scroll", "tab", "tabs", "^P", "commands", "q", "quit"}
 	default:

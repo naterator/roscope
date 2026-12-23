@@ -4,6 +4,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -874,5 +875,78 @@ func TestLogsScrolledFollowIndicatorAndPauseInteraction(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	if m.paused || len(m.backlog) != 0 || !m.isFollowing() || len(m.rows) != beforeCount+1 {
 		t.Fatalf("resume failed: paused=%v backlog=%d following=%v rows=%d", m.paused, len(m.backlog), m.isFollowing(), len(m.rows))
+	}
+}
+
+func TestWrappedToggleAllBackfillsViewport(t *testing.T) {
+	cfg, err := roscope.LoadConfig("../../config/example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	// Seed enough interesting + hidden/grouped lines so All has far more rows than
+	// Interesting and both exceed the viewport height.
+	var sb strings.Builder
+	base := time.Date(2026, 12, 23, 17, 50, 0, 0, time.UTC)
+	for i := 0; i < 40; i++ {
+		ts := base.Add(time.Duration(i*3) * time.Second).Format(time.RFC3339Nano)
+		// Hidden routine monitoring line (visible only when IncludeAll=true).
+		sb.WriteString(ts + " source=192.0.2.10 host=edge0.alpha.example.net tag=system,info,account  user monitoring logged in from 192.0.2.9 via api\n")
+		sb.WriteString(ts + " source=192.0.2.10 host=edge0.alpha.example.net tag=system,info,account  user monitoring logged out from 192.0.2.9 via api\n")
+		// Interesting visible warning line.
+		sb.WriteString(fmt.Sprintf("%s source=192.0.2.10 host=edge0.alpha.example.net tag=firewall,warning  drop rule hit #%02d on ether1 from 203.0.113.%d\n", ts, i, (i%200)+1))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "alpha.log"), []byte(sb.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := roscope.Open(context.Background(), roscope.Options{Config: cfg, LogDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	m := NewModel(context.Background(), Options{Session: sess, NoColor: true})
+	defer m.cancel()
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	res, err := sess.History(context.Background(), roscope.Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Load all raw entries (not just visible rows) so toggling 'a' expands hidden rows.
+	allRes, err := sess.History(context.Background(), roscope.Filter{IncludeAll: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := make([]roscope.Entry, len(allRes.Rows))
+	for i, r := range allRes.Rows {
+		raw[i] = r.Entry
+	}
+	m.Update(historyLoadedMsg{entries: raw})
+	if len(m.rows) != len(res.Rows) || len(m.rows) < 30 {
+		t.Fatalf("unexpected initial interesting row count: got %d want %d", len(m.rows), len(res.Rows))
+	}
+
+	// Enable line wrapping ('w'), toggle 'a' -> All, then toggle 'a' -> Interesting.
+	m.Update(tea.KeyPressMsg{Code: 'w', Text: "w"})
+	m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	if !m.filter.IncludeAll || len(m.rows) <= len(res.Rows) {
+		t.Fatalf("expected 'a' to expand rows: all=%v len=%d", m.filter.IncludeAll, len(m.rows))
+	}
+	m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	if m.filter.IncludeAll {
+		t.Fatal("second 'a' did not return to Interesting mode")
+	}
+
+	// Viewport must be filled with rows (scroll pulled up from the last row),
+	// NOT stuck at scroll == len(rows)-1 showing only a single line at the top!
+	if m.scroll >= len(m.rows)-5 {
+		t.Fatalf("wrapped toggle All->Interesting left viewport nearly empty: scroll=%d len=%d cursor=%d", m.scroll, len(m.rows), m.cursor)
+	}
+	if !m.isFollowing() {
+		t.Fatalf("expected following to remain active at bottom after toggling All->Interesting: cursor=%d len=%d", m.cursor, len(m.rows))
+	}
+	frame := m.RenderPlainOrStyled()
+	if strings.Count(frame, "drop rule hit #") < 10 {
+		t.Fatalf("expected full viewport of interesting rows, got:\n%s", frame)
 	}
 }

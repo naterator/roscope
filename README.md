@@ -279,10 +279,12 @@ terminal.
   Conntrack, Wi-Fi/CAPsMAN clients & RSSI, WireGuard active peers & tunnel
   rates (zero key material queried or stored), and per-router log velocity &
   top topics.
-- **Controls:** `←`/`→` switch router, `↑`/`↓` select interface or scroll,
-  `Enter`/`Esc` drill in/out, `t` cycles time window (`1m`, `5m`, `15m`), `m`
-  cycles poll cadence (`1s`–`10s`), `Space` pauses/resumes polling, `r` forces
-  an immediate poll.
+- **Controls:** `←`/`→` switch router, `p`/`P` focus next/previous panel,
+  `f`/`z` fullscreen focused panel (`Esc` exits fullscreen), `↑`/`↓` select
+  interface or scroll, `J`/`K` / `PgUp`/`PgDn` page-scroll overflow, `Enter`
+  drill in/out, `t` cycles time window (`1m`, `5m`, `15m`), `m` cycles poll
+  cadence (`1s`–`10s`), `Space` pauses/resumes polling, `r` forces an immediate
+  poll.
 - **File-only mode:** When only file inputs are configured (or `metrics_interval`
   is `off`), `2 Graphs` degrades cleanly to a live log velocity, severity,
   router volume, and top-topics dashboard.
