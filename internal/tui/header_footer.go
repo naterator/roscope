@@ -248,7 +248,12 @@ func (m *Model) renderTabbedFooter(w int) []string {
 		if m.overflowCount > 0 {
 			backlog += fmt.Sprintf(" · %d dropped", m.overflowCount)
 		}
+		backlog += " · Space to resume"
 		status += "  " + m.theme.Muted.Render(backlog)
+	case m.activeTab == tabLogs && !m.isFollowing():
+		status = m.theme.StatusDotWarn.Render("● Scrolled")
+		summary := fmt.Sprintf("%d visible · %d below · G/End to follow", len(m.rows), m.rowsBelowCursor())
+		status += "  " + m.theme.Muted.Render(summary)
 	default:
 		status = m.theme.StatusDotOK.Render("● Live")
 		summary := fmt.Sprintf("%d visible · %d grouped · %d hidden", len(m.rows), m.groupedCount, m.hiddenCount)
@@ -285,16 +290,24 @@ func (m *Model) hfFooterKeyPairs() []string {
 	case tabSettings:
 		return []string{"↑/↓", "move", "enter", "change", "^R", "reset", "tab", "tabs", "^P", "commands", "q", "quit"}
 	case tabGraphs:
-		return []string{"←/→", "router", "↑/↓", "iface/scroll", "enter", "drill", "t", "window", "m", "rate", "space", "pause", "r", "poll", "q", "quit"}
+		return []string{"←/→", "router", "↑/↓", "iface/scroll", "J/K", "page", "enter", "drill", "t", "window", "m", "rate", "space", "pause", "r", "poll", "q", "quit"}
 	case tabSources:
 		return []string{"↑/↓", "scroll", "tab", "tabs", "^P", "commands", "q", "quit"}
 	default:
 		if m.searchActive {
 			return []string{"enter", "keep", "esc", "clear", "^C", "leave"}
 		}
-		if m.wrapLines {
-			return []string{"/", "search", "f", "filters", "a", "all", "w", "unwrap", "d", "panel", "space", "pause", "enter", "details", "^P", "commands", "q", "quit"}
+		pauseLabel := "pause"
+		if m.paused {
+			pauseLabel = "resume"
 		}
-		return []string{"/", "search", "f", "filters", "a", "all", "w", "wrap", "d", "panel", "←/→", "pan", "space", "pause", "enter", "details", "^P", "commands", "q", "quit"}
+		var pairs []string
+		if !m.paused && !m.isFollowing() {
+			pairs = append(pairs, "G/end", "follow")
+		}
+		if m.wrapLines {
+			return append(pairs, "/", "search", "f", "filters", "a", "all", "w", "unwrap", "d", "panel", "space", pauseLabel, "enter", "details", "^P", "commands", "q", "quit")
+		}
+		return append(pairs, "/", "search", "f", "filters", "a", "all", "w", "wrap", "d", "panel", "←/→", "pan", "space", pauseLabel, "enter", "details", "^P", "commands", "q", "quit")
 	}
 }

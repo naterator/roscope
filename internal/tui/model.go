@@ -838,6 +838,26 @@ func cycleChoice(cur string, choices []string, dir int) string {
 	return choices[next]
 }
 
+func (m *Model) isFollowing() bool {
+	return !m.paused && (len(m.rows) == 0 || m.cursor >= len(m.rows)-1)
+}
+
+func (m *Model) rowsBelowCursor() int {
+	if len(m.rows) == 0 || m.cursor >= len(m.rows)-1 {
+		return 0
+	}
+	return len(m.rows) - 1 - m.cursor
+}
+
+func (m *Model) jumpToLatest() {
+	if len(m.rows) == 0 {
+		return
+	}
+	m.cursor = len(m.rows) - 1
+	m.selectedID = m.rows[m.cursor].ID
+	m.clampCursor()
+}
+
 func (m *Model) togglePause() {
 	if !m.paused {
 		m.paused = true
@@ -851,7 +871,9 @@ func (m *Model) togglePause() {
 		m.backlog = nil
 		m.overflowCount = 0
 		m.recomputeRows(true)
+		return
 	}
+	m.jumpToLatest()
 }
 
 func (m *Model) appendRaw(e roscope.Entry) {

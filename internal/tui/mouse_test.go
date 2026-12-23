@@ -799,3 +799,80 @@ func TestLogsWrapPreviewToggleAndHorizontalScroll(t *testing.T) {
 		t.Fatal("second 'w' did not disable line wrapping")
 	}
 }
+
+func TestLogsScrolledFollowIndicatorAndPauseInteraction(t *testing.T) {
+	m := wave3dModel(t, 120, 30, true)
+	if !m.isFollowing() || m.cursor != len(m.rows)-1 {
+		t.Fatalf("expected initial live follow at last row: cursor=%d len=%d following=%v", m.cursor, len(m.rows), m.isFollowing())
+	}
+	contentW := viewContentWidth(120)
+	liveFooter := ansi.Strip(strings.Join(m.renderTabbedFooter(contentW), "\n"))
+	if !strings.Contains(liveFooter, "● Live") || strings.Contains(liveFooter, "● Scrolled") {
+		t.Fatalf("expected ● Live footer at bottom:\n%s", liveFooter)
+	}
+
+	// Scrolling up disengages auto-follow and surfaces ● Scrolled + below count + G/end follow hint.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	pinnedID := m.SelectedID()
+	if m.isFollowing() || m.rowsBelowCursor() != 2 {
+		t.Fatalf("expected scrolled state with 2 rows below, got following=%v below=%d", m.isFollowing(), m.rowsBelowCursor())
+	}
+	scrolledFooter := ansi.Strip(strings.Join(m.renderTabbedFooter(contentW), "\n"))
+	for _, want := range []string{"● Scrolled", "2 below", "G/End to follow", "G/end", "follow"} {
+		if !strings.Contains(scrolledFooter, want) {
+			t.Errorf("scrolled footer missing %q:\n%s", want, scrolledFooter)
+		}
+	}
+
+	// Incoming live event appends below WITHOUT moving selection away from pinnedID.
+	cfg := m.session.Config()
+	newEntry := cfg.ParseLine(
+		"2026-12-20T00:05:00Z source=192.0.2.10 host=edge0.alpha.example.net tag=script,error  incoming while scrolled",
+		roscope.SourceLocation{File: "alpha.log"},
+	)
+	m.Update(watchBatchMsg{open: true, event: roscope.WatchEvent{Entry: &newEntry}})
+	if m.SelectedID() != pinnedID || m.rowsBelowCursor() != 3 {
+		t.Fatalf("live event yanked selection while scrolled: id=%q want %q, below=%d want 3", m.SelectedID(), pinnedID, m.rowsBelowCursor())
+	}
+
+	// Pressing G (or Esc when not searching/paused) jumps back to latest and resumes live follow.
+	m.Update(tea.KeyPressMsg{Code: 'G', Text: "G"})
+	if !m.isFollowing() || m.cursor != len(m.rows)-1 {
+		t.Fatalf("pressing G did not resume live follow: cursor=%d len=%d", m.cursor, len(m.rows))
+	}
+	// Verify Esc also jumps back when scrolled up with no search active.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	if m.isFollowing() {
+		t.Fatal("expected scrolled up after Up")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if !m.isFollowing() {
+		t.Fatal("expected Esc while scrolled up to jump back to live follow")
+	}
+
+	// Pausing with Space freezes rows and buffers incoming events in backlog; resuming flushes & follows.
+	beforeCount := len(m.rows)
+	m.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	if !m.paused {
+		t.Fatal("Space did not pause")
+	}
+	pausedEntry := cfg.ParseLine(
+		"2026-12-20T00:06:00Z source=192.0.2.10 host=edge0.alpha.example.net tag=script,error  buffered while paused",
+		roscope.SourceLocation{File: "alpha.log"},
+	)
+	m.Update(watchBatchMsg{open: true, event: roscope.WatchEvent{Entry: &pausedEntry}})
+	if len(m.rows) != beforeCount || len(m.backlog) != 1 {
+		t.Fatalf("paused snapshot mutated: rows=%d want %d, backlog=%d want 1", len(m.rows), beforeCount, len(m.backlog))
+	}
+	pausedFooter := ansi.Strip(strings.Join(m.renderTabbedFooter(contentW), "\n"))
+	for _, want := range []string{"● Paused", "+1 backlog", "Space to resume", "resume"} {
+		if !strings.Contains(pausedFooter, want) {
+			t.Errorf("paused footer missing %q:\n%s", want, pausedFooter)
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	if m.paused || len(m.backlog) != 0 || !m.isFollowing() || len(m.rows) != beforeCount+1 {
+		t.Fatalf("resume failed: paused=%v backlog=%d following=%v rows=%d", m.paused, len(m.backlog), m.isFollowing(), len(m.rows))
+	}
+}

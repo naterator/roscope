@@ -1063,17 +1063,43 @@ func (m *Model) graphsDrilldownContent(w, h int, router string) []string {
 	if grid {
 		colW := (w - 2) / 2
 		rightW := w - 2 - colW
-		p1 := m.graphsTrafficPanel(router, colW, 5)
+		maxIfaceRows := max(6, min(12, h-24))
+		p1 := m.graphsTrafficPanel(router, colW, 5, maxIfaceRows)
 		p2 := m.graphsSystemPanel(router, rightW)
-		row1 := graphsZipColumns(p1, p2, colW, rightW, 2)
-		p3 := m.graphsConnectionsPanel(router, colW)
-		p4 := m.graphsLogPanel(router, rightW, 5, 5)
-		row2 := graphsZipColumns(p3, p4, colW, rightW, 2)
-		lines = append(lines, row1...)
-		lines = append(lines, "")
-		lines = append(lines, row2...)
+		p3 := m.graphsConnectionsPanel(router, rightW)
+		p4 := m.graphsLogPanel(router, colW, 5, 5)
+		// Flow lower panels into the shorter column (masonry) so a router with
+		// many interfaces never pushes Connections, Wi-Fi & WireGuard off-screen
+		// while leaving blank space under CPU & System Health.
+		leftCol := append([]string(nil), p1...)
+		rightCol := append([]string(nil), p2...)
+		if len(rightCol) <= len(leftCol) {
+			rightCol = append(rightCol, "")
+			rightCol = append(rightCol, p3...)
+			if len(leftCol) <= len(rightCol) {
+				leftCol = append(leftCol, "")
+				leftCol = append(leftCol, p4...)
+			} else {
+				p4Right := m.graphsLogPanel(router, rightW, 5, 5)
+				rightCol = append(rightCol, "")
+				rightCol = append(rightCol, p4Right...)
+			}
+		} else {
+			p3Left := m.graphsConnectionsPanel(router, colW)
+			leftCol = append(leftCol, "")
+			leftCol = append(leftCol, p3Left...)
+			if len(rightCol) <= len(leftCol) {
+				p4Right := m.graphsLogPanel(router, rightW, 5, 5)
+				rightCol = append(rightCol, "")
+				rightCol = append(rightCol, p4Right...)
+			} else {
+				leftCol = append(leftCol, "")
+				leftCol = append(leftCol, p4...)
+			}
+		}
+		lines = append(lines, graphsZipColumns(leftCol, rightCol, colW, rightW, 2)...)
 	} else {
-		lines = append(lines, m.graphsTrafficPanel(router, w, 4)...)
+		lines = append(lines, m.graphsTrafficPanel(router, w, 4, 8)...)
 		lines = append(lines, "")
 		lines = append(lines, m.graphsSystemPanel(router, w)...)
 		lines = append(lines, "")
@@ -1084,7 +1110,7 @@ func (m *Model) graphsDrilldownContent(w, h int, router string) []string {
 	return lines
 }
 
-func (m *Model) graphsTrafficPanel(router string, width, chartH int) []string {
+func (m *Model) graphsTrafficPanel(router string, width, chartH, maxIfaceRows int) []string {
 	innerW := graphsInnerWidth(width)
 	st := m.ensureGraphsState()
 	sample, has := m.graphsLatest(router)
@@ -1122,23 +1148,46 @@ func (m *Model) graphsTrafficPanel(router string, width, chartH int) []string {
 	body := graphsWrapSegments([]string{rxLeg, txLeg}, "  ", innerW)
 	chart := RenderDualBrailleFlow(rxSeries, txSeries, innerW, max(4, chartH), m.theme.Charts.RX, m.theme.Charts.TX, m.theme.Charts.Axis, FormatBitsPerSec)
 	body = append(body, chart...)
-	body = append(body, viewColumn(m.theme.TableHead.Render("Top Interfaces")+" "+m.theme.Muted.Render("↑/↓ select"), innerW))
+
+	totalIfaces := 1 + len(rates)
+	winStart, winEnd := 0, totalIfaces
+	if maxIfaceRows > 0 && totalIfaces > maxIfaceRows {
+		winStart = sel - maxIfaceRows/2
+		if winStart < 0 {
+			winStart = 0
+		}
+		if winStart+maxIfaceRows > totalIfaces {
+			winStart = totalIfaces - maxIfaceRows
+		}
+		winEnd = winStart + maxIfaceRows
+	}
+	ifaceHeading := m.theme.TableHead.Render("Top Interfaces")
+	if winEnd-winStart < totalIfaces {
+		ifaceHeading += " " + m.theme.Muted.Render(fmt.Sprintf("(%d–%d of %d) ↑/↓ select", winStart+1, winEnd, totalIfaces))
+	} else {
+		ifaceHeading += " " + m.theme.Muted.Render("↑/↓ select")
+	}
+	body = append(body, viewColumn(ifaceHeading, innerW))
 
 	var aggErrs, aggDrops uint64
 	for _, r := range rates {
 		aggErrs += r.RXErrDelta + r.TXErrDelta
 		aggDrops += r.RXDrpDelta + r.TXDrpDelta
 	}
-	body = append(body, m.graphsInterfaceRow(
-		"Aggregate", "all", has && sample.Reachable,
-		sample.TotalRXBps, sample.TotalTXBps, sample.TotalRXPps, sample.TotalTXPps,
-		aggErrs, aggDrops, sel == 0, innerW,
-	)...)
-	for i, r := range rates {
+	for idx := winStart; idx < winEnd; idx++ {
+		if idx == 0 {
+			body = append(body, m.graphsInterfaceRow(
+				"Aggregate", "all", has && sample.Reachable,
+				sample.TotalRXBps, sample.TotalTXBps, sample.TotalRXPps, sample.TotalTXPps,
+				aggErrs, aggDrops, sel == 0, innerW,
+			)...)
+			continue
+		}
+		r := rates[idx-1]
 		body = append(body, m.graphsInterfaceRow(
 			r.Name, r.Type, r.Running, r.RXBps, r.TXBps, r.RXPps, r.TXPps,
 			r.RXErrDelta+r.TXErrDelta, r.RXDrpDelta+r.TXDrpDelta,
-			sel == i+1, innerW,
+			sel == idx, innerW,
 		)...)
 	}
 	title := "Interface Traffic Flow · Aggregate"
@@ -1697,12 +1746,17 @@ func (m *Model) renderGraphsBody(w, h int) []string {
 	if len(routers) == 0 {
 		content = m.graphsFileOnlyContent(w, availH)
 	} else if _, router, ok := m.graphsEffectiveRouter(routers); ok {
-		content = m.graphsDrilldownContent(w, h, router)
+		content = m.graphsDrilldownContent(w, availH, router)
 	} else {
 		content = m.graphsOverviewContent(w, availH, routers)
 	}
 
-	maxScroll := max(0, len(content)-availH)
+	bodyRows := availH
+	hasOverflow := len(content) > availH
+	if hasOverflow && availH >= 2 {
+		bodyRows = availH - 1
+	}
+	maxScroll := max(0, len(content)-bodyRows)
 	if st.scroll < 0 {
 		st.scroll = 0
 	}
@@ -1710,8 +1764,12 @@ func (m *Model) renderGraphsBody(w, h int) []string {
 		st.scroll = maxScroll
 	}
 	start := min(st.scroll, len(content))
-	end := min(len(content), start+availH)
-	visible := content[start:end]
+	end := min(len(content), start+bodyRows)
+	visible := append([]string(nil), content[start:end]...)
+	if hasOverflow && availH >= 2 {
+		hint := fmt.Sprintf("↕ lines %d–%d of %d · J/K or PgUp/PgDn to scroll", start+1, end, len(content))
+		visible = append(visible, viewColumn(m.theme.Muted.Render(viewFit(hint, w)), w))
+	}
 	body := viewFitLines(visible, w, availH)
 	rows := make([]string, 0, h)
 	rows = append(rows, header...)
@@ -1900,16 +1958,40 @@ func (m *Model) graphsActions() []Action {
 			Run: func(m *Model) tea.Cmd { m.graphsMoveInterface(1); return nil },
 		},
 		{
+			ID: "graphs.scroll-up", Group: "Graphs", GroupOrder: 2,
+			Label: "Scroll graphs view up", Aliases: []string{"scroll page up", "K"},
+			Shortcuts: []string{"K"}, DisplayKeys: "K",
+			Run: func(m *Model) tea.Cmd { m.graphsScrollBy(-3); return nil },
+		},
+		{
+			ID: "graphs.scroll-down", Group: "Graphs", GroupOrder: 2,
+			Label: "Scroll graphs view down", Aliases: []string{"scroll page down", "J"},
+			Shortcuts: []string{"J"}, DisplayKeys: "J",
+			Run: func(m *Model) tea.Cmd { m.graphsScrollBy(3); return nil },
+		},
+		{
 			ID: "graphs.pgup", Group: "Graphs", GroupOrder: 2,
-			Label: "Page graphs up", Aliases: []string{"page up"},
-			Shortcuts: []string{"pgup"}, DisplayKeys: "PgUp",
+			Label: "Page graphs up", Aliases: []string{"page up", "ctrl+u"},
+			Shortcuts: []string{"pgup", "ctrl+u"}, DisplayKeys: "PgUp / ^U",
 			Run: func(m *Model) tea.Cmd { m.graphsScrollBy(-m.graphsPageStep()); return nil },
 		},
 		{
 			ID: "graphs.pgdown", Group: "Graphs", GroupOrder: 2,
-			Label: "Page graphs down", Aliases: []string{"page down"},
-			Shortcuts: []string{"pgdown"}, DisplayKeys: "PgDn",
+			Label: "Page graphs down", Aliases: []string{"page down", "ctrl+d"},
+			Shortcuts: []string{"pgdown", "ctrl+d"}, DisplayKeys: "PgDn / ^D",
 			Run: func(m *Model) tea.Cmd { m.graphsScrollBy(m.graphsPageStep()); return nil },
+		},
+		{
+			ID: "graphs.top", Group: "Graphs", GroupOrder: 2,
+			Label: "Scroll graphs to top", Aliases: []string{"home", "top"},
+			Shortcuts: []string{"home"}, DisplayKeys: "Home",
+			Run: func(m *Model) tea.Cmd { m.ensureGraphsState().scroll = 0; return nil },
+		},
+		{
+			ID: "graphs.bottom", Group: "Graphs", GroupOrder: 2,
+			Label: "Scroll graphs to bottom", Aliases: []string{"end", "bottom"},
+			Shortcuts: []string{"end"}, DisplayKeys: "End",
+			Run: func(m *Model) tea.Cmd { m.graphsScrollBy(10000); return nil },
 		},
 		{
 			ID: "graphs.window", Group: "Graphs", GroupOrder: 3,

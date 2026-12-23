@@ -4,6 +4,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -1031,5 +1032,116 @@ func TestGraphsGeometryAndNoColor(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestGraphsManyInterfacesMasonryFlowAndScrollableWindow(t *testing.T) {
+	m := graphsTestModel(t, false)
+	store := roscope.NewMetricsStore(60)
+	t0 := time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC)
+
+	// Build a router with 32 interfaces (like a multi-radio CAPsMAN router) so
+	// an unbounded interface table would otherwise push Connections off-screen.
+	makeIfaces := func(step uint64) []roscope.InterfaceCounter {
+		out := make([]roscope.InterfaceCounter, 32)
+		for i := range out {
+			rx := uint64(0)
+			tx := uint64(0)
+			if i < 10 {
+				rx = step * uint64((10-i)*250000)
+				tx = step * uint64((10-i)*400000)
+			}
+			out[i] = roscope.InterfaceCounter{
+				Name:      fmt.Sprintf("iface-%02d", i+1),
+				Type:      "wifi",
+				Running:   i < 16,
+				RXBytes:   rx,
+				TXBytes:   tx,
+				RXPackets: rx / 500,
+				TXPackets: tx / 500,
+			}
+		}
+		return out
+	}
+	for s := uint64(1); s <= 4; s++ {
+		temp := 68.0
+		avg := -58
+		store.Ingest(roscope.RouterTelemetrySample{
+			Router:             "edge-many",
+			Timestamp:          t0.Add(time.Duration(s*2) * time.Second),
+			Reachable:          true,
+			BoardName:          "hAP Test",
+			Version:            "7.25.3",
+			Uptime:             "1w2d",
+			CPULoadPct:         12,
+			PerCoreCPU:         []int{10, 14, 9, 15},
+			MemTotal:           2 << 30,
+			MemFree:            1 << 30,
+			TempC:              &temp,
+			ConntrackAvailable: true,
+			ConntrackActive:    420,
+			ConntrackMax:       16384,
+			WiFiAvailable:      true,
+			WiFiClients:        14,
+			WiFiAvgSignalDBm:   &avg,
+			WiFiByInterface:    map[string]int{"wifi1": 8, "wifi2": 6},
+			WGAvailable:        true,
+			WGPeers: []roscope.WireGuardPeerCounter{
+				{Interface: "wg0", Name: "peer-1", LastHandshake: 15 * time.Second, HasHandshake: true, RXBytes: s * 10000, TXBytes: s * 8000},
+				{Interface: "wg0", Name: "peer-2", LastHandshake: 45 * time.Second, HasHandshake: true, RXBytes: s * 5000, TXBytes: s * 4000},
+			},
+			Interfaces: makeIfaces(s),
+		})
+	}
+	m.goToTab(tabGraphs)
+	m.graphs.store = store
+	m.graphs.selectedRouter = 1
+	m.graphs.drilldown = true
+	m.graphs.scroll = 0
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 44})
+
+	// At 140x40 body height, masonry flow puts Connections, Wi-Fi & WireGuard
+	// directly into the second column below CPU & System Health — visible at scroll=0!
+	rows := m.renderGraphsBody(136, 39)
+	graphsTestAssertGeometry(t, "many-ifaces-140x44", rows, 136, 39, false)
+	plain := ansi.Strip(strings.Join(rows, "\n"))
+	for _, want := range []string{
+		"Interface Traffic Flow · Aggregate",
+		"Top Interfaces (1–",
+		"of 33)",
+		"CPU & System Health",
+		"Connections, Wi-Fi & WireGuard",
+		"Log Activity",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("140x44 drilldown with 32 interfaces missing %q at scroll=0:\n%s", want, plain)
+		}
+	}
+
+	// Arrowing down past the initial window scrolls the interface window smoothly
+	// and updates the chart title to the selected interface.
+	for i := 0; i < 20; i++ {
+		m.graphsMoveInterface(1)
+	}
+	moved := ansi.Strip(strings.Join(m.renderGraphsBody(136, 39), "\n"))
+	if !strings.Contains(moved, "Interface Traffic Flow · iface-") || strings.Contains(moved, "Top Interfaces (1–") {
+		t.Errorf("expected sliding interface window after moving down 20 interfaces:\n%s", moved)
+	}
+
+	// On a shorter terminal where panels overflow, J/K page-scroll and overflow hint work.
+	m.graphs.scroll = 0
+	shortRows := m.renderGraphsBody(120, 24)
+	graphsTestAssertGeometry(t, "many-ifaces-120x24", shortRows, 120, 24, false)
+	shortPlain := ansi.Strip(strings.Join(shortRows, "\n"))
+	if !strings.Contains(shortPlain, "J/K or PgUp/PgDn to scroll") {
+		t.Errorf("expected overflow scroll hint at 120x24:\n%s", shortPlain)
+	}
+	m.Update(tea.KeyPressMsg{Code: 'J', Text: "J"})
+	if m.graphs.scroll <= 0 {
+		t.Fatalf("expected 'J' to scroll graphs page down, got scroll=%d", m.graphs.scroll)
+	}
+	m.Update(tea.KeyPressMsg{Code: 'K', Text: "K"})
+	if m.graphs.scroll != 0 {
+		t.Fatalf("expected 'K' to scroll graphs page back to 0, got scroll=%d", m.graphs.scroll)
 	}
 }

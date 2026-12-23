@@ -369,15 +369,28 @@ func (m *Model) listActions() []Action {
 		},
 		Action{
 			ID: "nav.last", Group: "Navigation", GroupOrder: 2,
-			Label: "Jump to latest event", Aliases: []string{"end", "bottom", "G"},
-			Shortcuts: []string{"end", "G"}, DisplayKeys: "End / G",
+			Label: func() string {
+				if m.paused {
+					return "Jump to bottom of paused view"
+				}
+				return "Jump to latest & follow live"
+			}(),
+			Aliases: []string{"end", "bottom", "follow", "tail", "latest", "G"},
+			Shortcuts: func() []string {
+				if !m.paused && m.filter.Search == "" && !m.isFollowing() {
+					return []string{"end", "G", "esc"}
+				}
+				return []string{"end", "G"}
+			}(),
+			DisplayKeys: func() string {
+				if !m.paused && m.filter.Search == "" && !m.isFollowing() {
+					return "G / End / Esc"
+				}
+				return "End / G"
+			}(),
 			When: canMove,
 			Run: func(m *Model) tea.Cmd {
-				if len(m.rows) > 0 {
-					m.cursor = len(m.rows) - 1
-					m.selectedID = m.rows[m.cursor].ID
-					m.clampCursor()
-				}
+				m.jumpToLatest()
 				return nil
 			},
 		},
